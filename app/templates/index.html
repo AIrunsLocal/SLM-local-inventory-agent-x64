@@ -280,6 +280,17 @@
             margin-top: 12px;
             border: 1px solid var(--line);
         }
+        .stack-list {
+            display: grid;
+            gap: 10px;
+            margin-top: 8px;
+        }
+        .kv {
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: rgba(110, 118, 129, 0.08);
+            border: 1px solid rgba(48, 54, 61, 0.8);
+        }
     </style>
 </head>
 <body>
@@ -372,9 +383,21 @@
             <div class="card">
                 <h2>Foundry Local</h2>
                 {% if latest and latest.foundry_local and latest.foundry_local.installed %}
-                    <div><span class="pill">installed</span>Service endpoint: {{ latest.foundry_local.service_endpoint or "not running" }}</div>
-                    <div><span class="pill">{{ "ready" if latest.foundry_local.provider_ready else "not ready" }}</span>{{ latest.foundry_local.provider_name or "provider unknown" }}</div>
-                    <div class="muted">Catalog models: {{ latest.foundry_local.catalog_model_count }}</div>
+                    <div class="stack-list">
+                        <div class="kv">
+                            <span class="pill">INSTALLED</span>
+                            <div class="muted">Service endpoint</div>
+                            <div class="path">{{ latest.foundry_local.service_endpoint or "not running" }}</div>
+                        </div>
+                        <div class="kv">
+                            <span class="pill">{{ "READY" if latest.foundry_local.provider_ready else "NOT READY" }}</span>
+                            <div>{{ latest.foundry_local.provider_name or "Provider unknown" }}</div>
+                        </div>
+                        <div class="kv">
+                            <div class="muted">Catalog models</div>
+                            <div><strong>{{ latest.foundry_local.catalog_model_count }}</strong></div>
+                        </div>
+                    </div>
                 {% else %}
                     <div class="muted">Foundry Local not detected.</div>
                 {% endif %}
@@ -423,6 +446,7 @@
         <div class="card section">
             <h2>Local Chat Agent</h2>
             <div class="muted">Ask questions about the collected inventory, paths, USB models, runtimes, and NPU usage.</div>
+            <div class="muted">Try: "How many Foundry Local models are installed?" or "Where are the Foundry Local models installed?"</div>
             <textarea id="chat-question" class="chat-box" placeholder="Example: Which models are on the USB drive, and which one is the largest?"></textarea>
             <div class="chat-actions">
                 <button class="button" id="chat-send" onclick="askInventoryQuestion()">Ask</button>
