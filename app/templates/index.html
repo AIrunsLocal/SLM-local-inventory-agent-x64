@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Runs Local: Model Inventory Agent</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --bg: #0d1117;
+            --panel: rgba(22, 27, 34, 0.94);
+            --panel-soft: rgba(13, 17, 23, 0.96);
+            --text: #c9d1d9;
+            --muted: #8b949e;
+            --accent: #58a6ff;
+            --accent-2: #1f6feb;
+            --accent-3: #3fb950;
+            --good: #3fb950;
+            --warn: #d29922;
+            --line: rgba(48, 54, 61, 0.96);
+        }
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            font-family: Segoe UI, Arial, sans-serif;
+            background:
+                radial-gradient(circle at top left, rgba(88, 166, 255, 0.12), transparent 0 28%),
+                radial-gradient(circle at top right, rgba(63, 185, 80, 0.08), transparent 0 24%),
+                linear-gradient(180deg, #0d1117 0%, #0b1016 58%, #010409 100%);
+            color: var(--text);
+            overflow-x: hidden;
+            position: relative;
+        }
+        body::before,
+        body::after {
+            content: "";
+            position: fixed;
+            width: 340px;
+            height: 340px;
+            border-radius: 50%;
+            filter: blur(60px);
+            opacity: 0.33;
+            pointer-events: none;
+            z-index: 0;
+            animation: floatGlow 14s ease-in-out infinite alternate;
+        }
+        body::before {
+            top: -120px;
+            left: -40px;
+            background: radial-gradient(circle, var(--accent), transparent 65%);
+        }
+        body::after {
+            right: -80px;
+            bottom: -100px;
+            background: radial-gradient(circle, var(--accent-3), transparent 65%);
+        }
+        @keyframes floatGlow {
+            from { transform: translate3d(0, 0, 0) scale(1); }
+            to { transform: translate3d(18px, -12px, 0) scale(1.08); }
+        }
+        .wrap {
+            max-width: 1220px;
+            margin: 0 auto;
+            padding: 28px 24px 42px;
+            position: relative;
+            z-index: 1;
+        }
+        .hero {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            margin-bottom: 22px;
+            padding: 20px 22px;
+            border-radius: 22px;
+            border: 1px solid var(--line);
+            background:
+                linear-gradient(135deg, rgba(31, 111, 235, 0.12), rgba(88, 166, 255, 0.06)),
+                rgba(22, 27, 34, 0.96);
+            backdrop-filter: blur(18px);
+            box-shadow:
+                0 20px 45px rgba(1, 4, 9, 0.42),
+                inset 0 1px 0 rgba(240, 246, 252, 0.03);
+        }
+        .hero h1 {
+            margin: 0 0 8px;
+            font-size: 34px;
+            letter-spacing: 0.3px;
+            background: linear-gradient(90deg, #f0f6fc 0%, #c9d1d9 30%, var(--accent) 75%, #7ee787 100%);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+        }
+        .muted {
+            color: var(--muted);
+        }
+        .button {
+            border: 1px solid rgba(63, 185, 80, 0.35);
+            border-radius: 999px;
+            background: linear-gradient(180deg, #2ea043 0%, #238636 100%);
+            color: #f0f6fc;
+            font-weight: 700;
+            padding: 10px 16px;
+            cursor: pointer;
+            box-shadow: 0 10px 24px rgba(35, 134, 54, 0.22);
+            transition: transform 0.16s ease, box-shadow 0.16s ease;
+        }
+        .button:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 14px 28px rgba(31, 111, 235, 0.18);
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+        .card {
+            position: relative;
+            overflow: hidden;
+            background: linear-gradient(180deg, rgba(22, 27, 34, 0.98), rgba(13, 17, 23, 0.98));
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            padding: 16px;
+            box-shadow:
+                0 14px 32px rgba(1, 4, 9, 0.28),
+                inset 0 1px 0 rgba(240, 246, 252, 0.03);
+            backdrop-filter: blur(16px);
+            transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+        }
+        .card::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 2px;
+            background: linear-gradient(90deg, var(--accent), rgba(63, 185, 80, 0.55));
+            opacity: 0.85;
+        }
+        .card:hover {
+            transform: translateY(-2px);
+            border-color: #58a6ff55;
+            box-shadow:
+                0 18px 38px rgba(1, 4, 9, 0.34),
+                0 0 0 1px rgba(88, 166, 255, 0.05) inset;
+        }
+        .card h2 {
+            margin: 0 0 8px;
+            font-size: 16px;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+        }
+        .metric {
+            font-size: 30px;
+            font-weight: 700;
+            background: linear-gradient(90deg, #f0f6fc 0%, #9ecbff 65%, #7ee787 100%);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            border-radius: 14px;
+            overflow: hidden;
+            background: rgba(13, 17, 23, 0.68);
+        }
+        th, td {
+            text-align: left;
+            padding: 10px 8px;
+            border-bottom: 1px solid rgba(48, 54, 61, 0.7);
+            vertical-align: top;
+        }
+        th {
+            color: var(--muted);
+            font-weight: 600;
+            background: rgba(110, 118, 129, 0.08);
+        }
+        tbody tr:nth-child(even) {
+            background: rgba(110, 118, 129, 0.04);
+        }
+        th.sortable {
+            cursor: pointer;
+            user-select: none;
+        }
+        th.sortable:hover {
+            color: var(--accent);
+        }
+        .pill {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(56, 139, 253, 0.14);
+            color: var(--accent);
+            font-size: 12px;
+            margin-right: 6px;
+            border: 1px solid rgba(56, 139, 253, 0.18);
+        }
+        .note {
+            color: var(--good);
+            font-weight: 600;
+        }
+        .section {
+            margin-top: 16px;
+        }
+        code {
+            color: var(--warn);
+        }
+        .path {
+            font-family: Consolas, monospace;
+            font-size: 12px;
+            word-break: break-all;
+            color: var(--muted);
+        }
+        a {
+            color: var(--accent);
+            text-decoration: none;
+            text-shadow: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        .bubble-row {
+            display: flex;
+            gap: 10px;
+            margin: 14px 0;
+            flex-wrap: wrap;
+        }
+        .bubble {
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            padding: 10px 16px;
+            background: #161b22;
+            color: var(--text);
+            cursor: pointer;
+            font-weight: 600;
+            box-shadow: inset 0 1px 0 rgba(240, 246, 252, 0.03);
+        }
+        .bubble.active {
+            background: linear-gradient(180deg, #1f6feb, #1158c7);
+            color: #f0f6fc;
+            border-color: transparent;
+        }
+        .drive-panel {
+            display: none;
+            margin-top: 12px;
+        }
+        .drive-panel.active {
+            display: block;
+        }
+        .chat-box {
+            width: 100%;
+            min-height: 90px;
+            border-radius: 14px;
+            border: 1px solid #d0d7de;
+            background: #ffffff;
+            color: #1f2328;
+            padding: 12px;
+            font: inherit;
+            box-sizing: border-box;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+        }
+        .chat-actions {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin-top: 10px;
+            flex-wrap: wrap;
+        }
+        .chat-answer {
+            white-space: pre-wrap;
+            background: linear-gradient(180deg, rgba(13, 17, 23, 0.92), rgba(22, 27, 34, 0.96));
+            border-radius: 14px;
+            padding: 12px;
+            margin-top: 12px;
+            border: 1px solid var(--line);
+        }
+    </style>
+</head>
+<body>
+    {% macro render_models_table(models, table_id) %}
+    <table id="{{ table_id }}">
+        <thead>
+            <tr>
+                <th class="sortable" onclick="sortTable('{{ table_id }}', 0, 'text')">Model</th>
+                <th class="sortable" onclick="sortTable('{{ table_id }}', 1, 'text')">Runtime</th>
+                <th class="sortable" onclick="sortTable('{{ table_id }}', 2, 'text')">Format</th>
+                <th class="sortable" onclick="sortTable('{{ table_id }}', 3, 'number')">Size</th>
+                <th>Location</th>
+                <th>Path</th>
+                <th>Devices</th>
+                <th>Observations</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for model in models %}
+            <tr>
+                <td data-sort-value="{{ model.name|lower }}">
+                    {% if model.open_url %}
+                        <a href="{{ model.open_url }}" onclick="openModelPath(event, this.href)">{{ model.name }}</a>
+                    {% else %}
+                        {{ model.name }}
+                    {% endif %}
+                </td>
+                <td data-sort-value="{{ model.runtime|lower }}">{{ model.runtime }}</td>
+                <td data-sort-value="{{ model.format|lower }}">{{ model.format }}</td>
+                <td data-sort-value="{{ model.size_bytes or 0 }}">{{ "%.2f"|format((model.size_bytes or 0) / (1024**3)) }} GB</td>
+                <td>
+                    {{ model.location or "Unknown" }}
+                    {% if model.on_usb %}<span class="pill">USB</span>{% endif %}
+                </td>
+                <td class="path">{{ model.path }}</td>
+                <td>{{ model.device_count }}</td>
+                <td>{{ model.observations }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endmacro %}
+
+    <div class="wrap">
+        <div class="hero">
+            <div>
+                <h1>AI Runs Local: Model Inventory Agent</h1>
+                <div class="muted">Dashboard for model discovery and local acceleration visibility across your devices.</div>
+            </div>
+            <button class="button" onclick="scanNow()">Run fresh scan</button>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <h2>Devices seen</h2>
+                <div class="metric">{{ summary.device_count }}</div>
+            </div>
+            <div class="card">
+                <h2>Unique models</h2>
+                <div class="metric">{{ summary.model_count }}</div>
+            </div>
+            <div class="card">
+                <h2>Total storage</h2>
+                <div class="metric">{{ summary.total_storage_gb }} GB</div>
+            </div>
+            <div class="card">
+                <h2>Preferred backend</h2>
+                <div class="metric">{{ (latest.acceleration.preferred_backend if latest else "CPU") | upper }}</div>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <h2>Acceleration status</h2>
+                {% if latest %}
+                    {% if latest.acceleration.npu_available %}
+                        <p class="note">NPU detected on this Copilot+ PC.</p>
+                        {% if latest.acceleration.npu_hardware %}
+                            <div>{{ latest.acceleration.npu_hardware | join(", ") }}</div>
+                        {% endif %}
+                    {% endif %}
+                    {% for provider in latest.acceleration.onnx_providers %}
+                        <span class="pill">{{ provider }}</span>
+                    {% endfor %}
+                    {% if not latest.acceleration.npu_hardware %}
+                        <p class="muted">No explicit NPU device was detected from Windows hardware inventory yet.</p>
+                    {% endif %}
+                {% endif %}
+            </div>
+            <div class="card">
+                <h2>Foundry Local</h2>
+                {% if latest and latest.foundry_local and latest.foundry_local.installed %}
+                    <div><span class="pill">installed</span>Service endpoint: {{ latest.foundry_local.service_endpoint or "not running" }}</div>
+                    <div><span class="pill">{{ "ready" if latest.foundry_local.provider_ready else "not ready" }}</span>{{ latest.foundry_local.provider_name or "provider unknown" }}</div>
+                    <div class="muted">Catalog models: {{ latest.foundry_local.catalog_model_count }}</div>
+                {% else %}
+                    <div class="muted">Foundry Local not detected.</div>
+                {% endif %}
+            </div>
+            <div class="card">
+                <h2>Observed runtimes</h2>
+                {% if summary.active_runtimes %}
+                    {% for name, count in summary.active_runtimes.items() %}
+                        <div><span class="pill">{{ count }}</span>{{ name }}</div>
+                    {% endfor %}
+                {% else %}
+                    <div class="muted">No relevant local AI runtime processes are active right now.</div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card section">
+            <h2>Scanned locations</h2>
+            {% if summary.latest_scan_sources %}
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Source</th>
+                            <th>Root</th>
+                            <th>Depth</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for source in summary.latest_scan_sources %}
+                        <tr>
+                            <td>
+                                {{ source.location }}
+                                {% if source.on_usb %}<span class="pill">USB</span>{% endif %}
+                            </td>
+                            <td class="path">{{ source.root }}</td>
+                            <td>{{ source.depth }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% else %}
+                <div class="muted">No scan roots available yet.</div>
+            {% endif %}
+        </div>
+
+        <div class="card section">
+            <h2>Local Chat Agent</h2>
+            <div class="muted">Ask questions about the collected inventory, paths, USB models, runtimes, and NPU usage.</div>
+            <textarea id="chat-question" class="chat-box" placeholder="Example: Which models are on the USB drive, and which one is the largest?"></textarea>
+            <div class="chat-actions">
+                <button class="button" id="chat-send" onclick="askInventoryQuestion()">Ask</button>
+                <button class="button" type="button" onclick="resetChat()">Reset</button>
+                <span id="chat-status" class="muted">Uses your local Foundry/NPU path when available.</span>
+            </div>
+            <div id="chat-answer" class="chat-answer muted">Your answer will appear here.</div>
+        </div>
+
+        <div class="card section">
+            <h2>Discovered models</h2>
+            <div class="muted">Click a model name to open its folder. Click Model, Runtime, Format, or Size to sort.</div>
+            {% if summary.top_models %}
+                <div class="bubble-row">
+                    <button class="bubble active" id="bubble-c-drive" onclick="showDrivePanel('c-drive')">C Drive ({{ summary.c_drive_models|length }})</button>
+                    <button class="bubble" id="bubble-usb-drives" onclick="showDrivePanel('usb-drives')">USB Drives ({{ summary.usb_models|length }})</button>
+                </div>
+
+                <div class="drive-panel active" id="panel-c-drive">
+                    {% if summary.c_drive_models %}
+                        {{ render_models_table(summary.c_drive_models, "c-models-table") }}
+                    {% else %}
+                        <div class="muted">No C:\ models found.</div>
+                    {% endif %}
+                </div>
+
+                <div class="drive-panel" id="panel-usb-drives">
+                    {% if summary.usb_models %}
+                        {{ render_models_table(summary.usb_models, "usb-models-table") }}
+                    {% else %}
+                        <div class="muted">No USB-hosted models found.</div>
+                    {% endif %}
+                </div>
+            {% else %}
+                <p class="muted">No models found yet. Add more scan roots with <code>MODEL_AGENT_SCAN_ROOTS</code> or run collectors on other devices.</p>
+            {% endif %}
+        </div>
+
+        <div class="card section">
+            <h2>Recent Foundry Local usage</h2>
+            {% if latest and latest.foundry_local and latest.foundry_local.recent_requests %}
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Model</th>
+                            <th>Recent requests</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for name, count in latest.foundry_local.recent_requests.items() %}
+                        <tr>
+                            <td>{{ name }}</td>
+                            <td>{{ count }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% else %}
+                <div class="muted">Recent Foundry Local requests will appear here when the log contains model activity.</div>
+            {% endif %}
+        </div>
+
+        <div class="card section">
+            <h2>Historical observations</h2>
+            {% if history %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>Model</th>
+                        <th>Runtime</th>
+                        <th>Times seen</th>
+                        <th>First seen</th>
+                        <th>Last seen</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in history %}
+                    <tr>
+                        <td>{{ row.model_name }}</td>
+                        <td>{{ row.runtime }}</td>
+                        <td>{{ row.observations }}</td>
+                        <td>{{ row.first_seen }}</td>
+                        <td>{{ row.last_seen }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+                <div class="muted">Historical metrics will appear after scans have been recorded.</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <script>
+        async function openModelPath(event, url) {
+            event.preventDefault();
+            const response = await fetch(url);
+            if (!response.ok) {
+                alert("Could not open that model folder.");
+            }
+        }
+
+        function sortTable(tableId, columnIndex, type) {
+            const table = document.getElementById(tableId);
+            if (!table) return;
+
+            const tbody = table.querySelector("tbody");
+            const rows = Array.from(tbody.querySelectorAll("tr"));
+            const sameColumn = table.dataset.sortColumn === String(columnIndex);
+            const nextDirection = sameColumn && table.dataset.sortDirection === "asc" ? "desc" : "asc";
+
+            rows.sort((left, right) => {
+                const leftCell = left.children[columnIndex];
+                const rightCell = right.children[columnIndex];
+                const leftValue = leftCell.dataset.sortValue || leftCell.innerText.trim();
+                const rightValue = rightCell.dataset.sortValue || rightCell.innerText.trim();
+
+                if (type === "number") {
+                    const leftNumber = Number(leftValue);
+                    const rightNumber = Number(rightValue);
+                    return nextDirection === "asc" ? leftNumber - rightNumber : rightNumber - leftNumber;
+                }
+
+                return nextDirection === "asc"
+                    ? leftValue.localeCompare(rightValue)
+                    : rightValue.localeCompare(leftValue);
+            });
+
+            rows.forEach((row) => tbody.appendChild(row));
+            table.dataset.sortColumn = String(columnIndex);
+            table.dataset.sortDirection = nextDirection;
+        }
+
+        function showDrivePanel(panelName) {
+            const panels = ["c-drive", "usb-drives"];
+            for (const name of panels) {
+                document.getElementById(`panel-${name}`).classList.toggle("active", name === panelName);
+                document.getElementById(`bubble-${name}`).classList.toggle("active", name === panelName);
+            }
+        }
+
+        async function askInventoryQuestion() {
+            const input = document.getElementById("chat-question");
+            const status = document.getElementById("chat-status");
+            const answer = document.getElementById("chat-answer");
+            const button = document.getElementById("chat-send");
+            const question = input.value.trim();
+
+            if (!question) {
+                answer.textContent = "Enter a question first.";
+                answer.classList.remove("muted");
+                return;
+            }
+
+            button.disabled = true;
+            status.textContent = "Thinking locally...";
+            answer.textContent = "Working on your question...";
+            answer.classList.remove("muted");
+
+            try {
+                const response = await fetch("/api/chat", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ question })
+                });
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.detail || "Chat request failed.");
+                }
+
+                const poweredBy = data.model
+                    ? `${data.backend} via ${data.model}`
+                    : `${data.backend} summary mode`;
+
+                status.textContent = `Powered by ${poweredBy}`;
+                answer.textContent = data.answer || "No answer returned.";
+            } catch (error) {
+                status.textContent = "Local chat is unavailable right now.";
+                answer.textContent = error.message || "Chat request failed.";
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        function resetChat() {
+            document.getElementById("chat-question").value = "";
+            document.getElementById("chat-status").textContent = "Uses your local Foundry/NPU path when available.";
+            const answer = document.getElementById("chat-answer");
+            answer.textContent = "Your answer will appear here.";
+            answer.classList.add("muted");
+        }
+
+        async function scanNow() {
+            const response = await fetch("/api/scan", { method: "POST" });
+            if (response.ok) {
+                window.location.reload();
+            }
+        }
+    </script>
+</body>
+</html>
