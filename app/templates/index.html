@@ -112,6 +112,31 @@
             transform: translateY(-1px);
             box-shadow: 0 14px 28px rgba(31, 111, 235, 0.18);
         }
+        .button:disabled {
+            cursor: wait;
+            opacity: 0.9;
+        }
+        .button.loading {
+            position: relative;
+            padding-left: 40px;
+        }
+        .button.loading::before {
+            content: "";
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            width: 14px;
+            height: 14px;
+            margin-top: -7px;
+            border-radius: 50%;
+            border: 2px solid rgba(240, 246, 252, 0.35);
+            border-top-color: #f0f6fc;
+            animation: spin 0.8s linear infinite;
+        }
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
         .grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -147,6 +172,9 @@
             box-shadow:
                 0 18px 38px rgba(1, 4, 9, 0.34),
                 0 0 0 1px rgba(88, 166, 255, 0.05) inset;
+        }
+        .card.summary-clickable {
+            cursor: pointer;
         }
         .card h2 {
             margin: 0 0 8px;
@@ -260,6 +288,7 @@
             border: 1px solid #d0d7de;
             background: #ffffff;
             color: #1f2328;
+            margin-top: 12px;
             padding: 12px;
             font: inherit;
             box-sizing: border-box;
@@ -290,6 +319,87 @@
             border-radius: 12px;
             background: rgba(110, 118, 129, 0.08);
             border: 1px solid rgba(48, 54, 61, 0.8);
+        }
+        .kv.clickable {
+            cursor: pointer;
+            transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
+        }
+        .kv.clickable:hover {
+            border-color: rgba(88, 166, 255, 0.55);
+            background: rgba(31, 111, 235, 0.10);
+            transform: translateY(-1px);
+        }
+        .mini-label {
+            font-size: 12px;
+            color: var(--muted);
+            margin-top: 6px;
+        }
+        .card-header-button {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 0;
+            margin: 0 0 8px;
+            border: 0;
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
+            text-align: left;
+        }
+        .card-header-button h2 {
+            margin: 0;
+        }
+        .chevron {
+            color: var(--muted);
+            font-size: 18px;
+            line-height: 1;
+            transition: transform 0.16s ease;
+        }
+        .card-header-button[aria-expanded="false"] .chevron {
+            transform: rotate(-90deg);
+        }
+        .collapsible-body {
+            display: block;
+        }
+        .collapsible-body.collapsed {
+            display: none;
+        }
+        .benchmark-picker {
+            display: grid;
+            gap: 8px;
+            margin: 12px 0;
+            max-height: 240px;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+        .benchmark-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 10px;
+            border-radius: 10px;
+            background: rgba(110, 118, 129, 0.08);
+            border: 1px solid rgba(48, 54, 61, 0.8);
+        }
+        .benchmark-option input {
+            accent-color: #2ea043;
+        }
+        .risk-pill-high {
+            color: #ffa198;
+            border-color: rgba(255, 161, 152, 0.25);
+            background: rgba(248, 81, 73, 0.12);
+        }
+        .risk-pill-medium {
+            color: #e3b341;
+            border-color: rgba(227, 179, 65, 0.25);
+            background: rgba(187, 128, 9, 0.14);
+        }
+        .risk-pill-low {
+            color: #7ee787;
+            border-color: rgba(126, 231, 135, 0.25);
+            background: rgba(46, 160, 67, 0.12);
         }
     </style>
 </head>
@@ -340,7 +450,7 @@
                 <h1>AI Runs Local: Model Inventory Agent</h1>
                 <div class="muted">Dashboard for model discovery and local acceleration visibility across your devices.</div>
             </div>
-            <button class="button" onclick="scanNow()">Run fresh scan</button>
+            <button class="button" id="scan-button" onclick="scanNow()">Run fresh scan</button>
         </div>
 
         <div class="grid">
@@ -348,9 +458,10 @@
                 <h2>Devices seen</h2>
                 <div class="metric">{{ summary.device_count }}</div>
             </div>
-            <div class="card">
+            <div class="card summary-clickable" onclick="showDiscoveredModels()">
                 <h2>Unique models</h2>
                 <div class="metric">{{ summary.model_count }}</div>
+                <div class="mini-label">Click to view discovered models</div>
             </div>
             <div class="card">
                 <h2>Total storage</h2>
@@ -366,6 +477,13 @@
             <div class="card">
                 <h2>Acceleration status</h2>
                 {% if latest %}
+                    {% if latest.acceleration.copilot_pc_type %}
+                        <div><strong>{{ latest.acceleration.copilot_pc_type }}</strong></div>
+                        <div class="muted">Detected Copilot+ PC type</div>
+                    {% endif %}
+                    {% if latest.acceleration.processor_name %}
+                        <div class="muted">{{ latest.acceleration.processor_name }}</div>
+                    {% endif %}
                     {% if latest.acceleration.npu_available %}
                         <p class="note">NPU detected on this Copilot+ PC.</p>
                         {% if latest.acceleration.npu_hardware %}
@@ -400,6 +518,42 @@
                     </div>
                 {% else %}
                     <div class="muted">Foundry Local not detected.</div>
+                {% endif %}
+            </div>
+            <div class="card">
+                <h2>MCP Scan</h2>
+                {% if summary.mcp_security and summary.mcp_security.available %}
+                    <div class="chat-actions">
+                        <button class="button" id="mcp-scan-button" onclick="runMcpScan()">Run MCP Scan</button>
+                        <span id="mcp-scan-status" class="muted">Refreshes MCP configs and security findings.</span>
+                    </div>
+                    <div class="stack-list">
+                        <div class="kv clickable" onclick="showMcpDetails()">
+                            <div class="muted">{{ summary.mcp_security.status_message }}</div>
+                            <div class="mini-label">Click for more details</div>
+                        </div>
+                        <div class="kv clickable" onclick="showMcpDetails()">
+                            <span class="pill">{{ summary.mcp_security.analysis_backend or "CPU" }} review</span>
+                            {% if summary.mcp_security.analysis_model %}
+                                <span class="pill">{{ summary.mcp_security.analysis_model }}</span>
+                            {% endif %}
+                            <div class="muted">{{ summary.mcp_security.analysis_note }}</div>
+                            <div class="mini-label">Click to inspect backend and config-by-config results</div>
+                        </div>
+                        <div class="kv clickable" onclick="showMcpDetails()">
+                            <div><strong>{{ summary.mcp_security.configs_scanned }}</strong> configs scanned</div>
+                            <div><strong>{{ summary.mcp_security.servers_found }}</strong> MCP servers found</div>
+                            <div class="mini-label">Click to view scan details</div>
+                        </div>
+                        <div class="kv clickable" onclick="showMcpDetails()">
+                            <span class="pill risk-pill-high">HIGH {{ summary.mcp_security.risk_counts.HIGH if summary.mcp_security.risk_counts else 0 }}</span>
+                            <span class="pill risk-pill-medium">MEDIUM {{ summary.mcp_security.risk_counts.MEDIUM if summary.mcp_security.risk_counts else 0 }}</span>
+                            <span class="pill risk-pill-low">LOW {{ summary.mcp_security.risk_counts.LOW if summary.mcp_security.risk_counts else 0 }}</span>
+                            <div class="mini-label">Click to jump to the detailed findings and config list</div>
+                        </div>
+                    </div>
+                {% else %}
+                    <div class="muted">MCP Scan is unavailable on this system.</div>
                 {% endif %}
             </div>
             <div class="card">
@@ -443,10 +597,149 @@
             {% endif %}
         </div>
 
+        <div class="card section" id="mcp-detail-anchor">
+            <button class="card-header-button" id="mcp-details-toggle" type="button" aria-expanded="false" onclick="toggleSection('mcp-details-body', this)">
+                <h2>MCP security findings</h2>
+                <span class="chevron">▾</span>
+            </button>
+            <div id="mcp-details-body" class="collapsible-body collapsed">
+                {% if summary.mcp_security and summary.mcp_security.findings %}
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Server</th>
+                                <th>Tool</th>
+                                <th>Risk</th>
+                                <th>Issue</th>
+                                <th>Config path</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for finding in summary.mcp_security.findings %}
+                            <tr>
+                                <td>{{ finding.server }}</td>
+                                <td>{{ finding.tool }}</td>
+                                <td>{{ finding.risk }}</td>
+                                <td>{{ finding.issue }}</td>
+                                <td class="path">{{ finding.config_path }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                {% elif summary.mcp_security and summary.mcp_security.candidate_paths %}
+                    <div class="muted">{{ summary.mcp_security.status_message }}</div>
+                    <div class="stack-list">
+                        {% if summary.mcp_security.config_results %}
+                            {% for result in summary.mcp_security.config_results %}
+                                <div class="kv">
+                                    <div>
+                                        <strong>{{ result.servers_found }}</strong> server(s)
+                                        <span class="pill">{{ result.analysis_backend or "CPU" }}</span>
+                                        {% if result.analysis_model %}<span class="pill">{{ result.analysis_model }}</span>{% endif %}
+                                    </div>
+                                    <div class="muted">{{ result.status_message }}</div>
+                                    {% if result.analysis_note %}<div class="muted">{{ result.analysis_note }}</div>{% endif %}
+                                    <div class="path">{{ result.config_path }}</div>
+                                </div>
+                            {% endfor %}
+                        {% else %}
+                            {% for path in summary.mcp_security.candidate_paths %}
+                                <div class="kv path">{{ path }}</div>
+                            {% endfor %}
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <div class="muted">No MCP configuration files were discovered yet.</div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card section" id="benchmark-anchor">
+            <h2>Local model benchmark</h2>
+            <div class="muted">Run a quick benchmark across your runnable local models on <strong>C:\</strong> to compare latency and throughput.</div>
+            <div class="muted">Models on USB-connected drives are shown in inventory, but they are <strong>not benchmarked here</strong>.</div>
+            {% if summary.benchmarks and summary.benchmarks.candidate_models %}
+                <div class="benchmark-picker">
+                    {% for model in summary.benchmarks.candidate_models %}
+                        <label class="benchmark-option">
+                            <input
+                                type="checkbox"
+                                name="benchmark-model"
+                                value="{{ model.id }}"
+                            />
+                            <span>{{ model.label }}</span>
+                            {% if model.runtime %}<span class="pill">{{ model.runtime }}</span>{% endif %}
+                            <span class="pill">{{ model.backend }}</span>
+                            {% if not model.benchmarkable %}<span class="pill">inventory only</span>{% endif %}
+                            {% if model.location %}<span class="mini-label">{{ model.location }}</span>{% endif %}
+                        </label>
+                    {% endfor %}
+                </div>
+            {% endif %}
+            <div class="chat-actions">
+                <button class="button" type="button" id="benchmark-search-button" onclick="searchBenchmarkModels()">Search for models</button>
+                <button class="button" id="benchmark-button" onclick="runBenchmarks()">Run benchmark</button>
+                <button class="button" type="button" id="benchmark-reset-button" onclick="resetBenchmarks()">Reset</button>
+                <span id="benchmark-status" class="muted">
+                    {% if summary.benchmarks %}
+                        {{ summary.benchmarks.status_message }}
+                    {% else %}
+                        Run benchmark to measure local model performance.
+                    {% endif %}
+                </span>
+            </div>
+
+            {% if summary.benchmarks and summary.benchmarks.results %}
+                <div class="bubble-row">
+                    {% if summary.benchmarks.fastest_model %}
+                        <span class="pill">Fastest: {{ summary.benchmarks.fastest_model }}</span>
+                    {% endif %}
+                    {% if summary.benchmarks.best_tokens_per_second %}
+                        <span class="pill">Best throughput: {{ summary.benchmarks.best_tokens_per_second }} tok/s</span>
+                    {% endif %}
+                    {% if summary.benchmarks.best_efficiency_model %}
+                        <span class="pill">Best efficiency: {{ summary.benchmarks.best_efficiency_model }}</span>
+                    {% endif %}
+                    {% if summary.benchmarks.last_run %}
+                        <span class="pill">Last run recorded</span>
+                    {% endif %}
+                </div>
+                <div class="muted">Power metrics are estimated from backend type so you can compare CPU, GPU, and NPU efficiency consistently on this PC.</div>
+                <table id="benchmark-table">
+                    <thead>
+                        <tr>
+                            <th class="sortable" onclick="sortTable('benchmark-table', 0, 'text')">Model</th>
+                            <th class="sortable" onclick="sortTable('benchmark-table', 1, 'text')">Backend</th>
+                            <th class="sortable" onclick="sortTable('benchmark-table', 2, 'number')">Latency</th>
+                            <th class="sortable" onclick="sortTable('benchmark-table', 3, 'number')">Tokens/sec</th>
+                            <th class="sortable" onclick="sortTable('benchmark-table', 4, 'number')">Est. watts</th>
+                            <th class="sortable" onclick="sortTable('benchmark-table', 5, 'number')">Tok/s/W</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for result in summary.benchmarks.results %}
+                        <tr>
+                            <td data-sort-value="{{ result.model|lower }}">{{ result.model }}</td>
+                            <td data-sort-value="{{ result.backend|lower }}">{{ result.backend }}</td>
+                            <td data-sort-value="{{ result.latency_ms or 0 }}">{{ result.latency_ms if result.latency_ms is not none else "-" }}{% if result.latency_ms is not none %} ms{% endif %}</td>
+                            <td data-sort-value="{{ result.tokens_per_second or 0 }}">{{ result.tokens_per_second if result.tokens_per_second is not none else "-" }}</td>
+                            <td data-sort-value="{{ result.estimated_power_watts or 0 }}">{{ result.estimated_power_watts if result.estimated_power_watts is not none else "-" }}</td>
+                            <td data-sort-value="{{ result.tokens_per_watt or 0 }}">{{ result.tokens_per_watt if result.tokens_per_watt is not none else "-" }}</td>
+                            <td>{{ result.status }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            {% else %}
+                <div class="muted" id="benchmark-empty">No benchmark results yet.</div>
+            {% endif %}
+        </div>
+
         <div class="card section">
             <h2>Local Chat Agent</h2>
             <div class="muted">Ask questions about the collected inventory, paths, USB models, runtimes, and NPU usage.</div>
-            <div class="muted">Try: "How many Foundry Local models are installed?" or "Where are the Foundry Local models installed?"</div>
+            <div class="muted">Try: "How many Foundry Local models are installed?", "Which model benchmarked fastest?", or "Do I have any risky MCP servers?"</div>
             <textarea id="chat-question" class="chat-box" placeholder="Example: Which models are on the USB drive, and which one is the largest?"></textarea>
             <div class="chat-actions">
                 <button class="button" id="chat-send" onclick="askInventoryQuestion()">Ask</button>
@@ -456,87 +749,102 @@
             <div id="chat-answer" class="chat-answer muted">Your answer will appear here.</div>
         </div>
 
-        <div class="card section">
-            <h2>Discovered models</h2>
-            <div class="muted">Click a model name to open its folder. Click Model, Runtime, Format, or Size to sort.</div>
-            {% if summary.top_models %}
-                <div class="bubble-row">
-                    <button class="bubble active" id="bubble-c-drive" onclick="showDrivePanel('c-drive')">C Drive ({{ summary.c_drive_models|length }})</button>
-                    <button class="bubble" id="bubble-usb-drives" onclick="showDrivePanel('usb-drives')">USB Drives ({{ summary.usb_models|length }})</button>
-                </div>
+        <div class="card section" id="discovered-models-anchor">
+            <button class="card-header-button" type="button" aria-expanded="false" onclick="toggleSection('discovered-models-body', this)">
+                <h2>Discovered models</h2>
+                <span class="chevron">▾</span>
+            </button>
+            <div id="discovered-models-body" class="collapsible-body collapsed">
+                <div class="muted">Click a model name to open its folder. Click Model, Runtime, Format, or Size to sort.</div>
+                {% if summary.top_models %}
+                    <div class="bubble-row">
+                        <button class="bubble active" id="bubble-c-drive" onclick="showDrivePanel('c-drive')">C Drive ({{ summary.c_drive_models|length }})</button>
+                        <button class="bubble" id="bubble-usb-drives" onclick="showDrivePanel('usb-drives')">USB Drives ({{ summary.usb_models|length }})</button>
+                    </div>
 
-                <div class="drive-panel active" id="panel-c-drive">
-                    {% if summary.c_drive_models %}
-                        {{ render_models_table(summary.c_drive_models, "c-models-table") }}
-                    {% else %}
-                        <div class="muted">No C:\ models found.</div>
-                    {% endif %}
-                </div>
+                    <div class="drive-panel active" id="panel-c-drive">
+                        {% if summary.c_drive_models %}
+                            {{ render_models_table(summary.c_drive_models, "c-models-table") }}
+                        {% else %}
+                            <div class="muted">No C:\ models found.</div>
+                        {% endif %}
+                    </div>
 
-                <div class="drive-panel" id="panel-usb-drives">
-                    {% if summary.usb_models %}
-                        {{ render_models_table(summary.usb_models, "usb-models-table") }}
-                    {% else %}
-                        <div class="muted">No USB-hosted models found.</div>
-                    {% endif %}
-                </div>
-            {% else %}
-                <p class="muted">No models found yet. Add more scan roots with <code>MODEL_AGENT_SCAN_ROOTS</code> or run collectors on other devices.</p>
-            {% endif %}
+                    <div class="drive-panel" id="panel-usb-drives">
+                        {% if summary.usb_models %}
+                            {{ render_models_table(summary.usb_models, "usb-models-table") }}
+                        {% else %}
+                            <div class="muted">No USB-hosted models found.</div>
+                        {% endif %}
+                    </div>
+                {% else %}
+                    <p class="muted">No models found yet. Add more scan roots with <code>MODEL_AGENT_SCAN_ROOTS</code> or run collectors on other devices.</p>
+                {% endif %}
+            </div>
         </div>
 
         <div class="card section">
-            <h2>Recent Foundry Local usage</h2>
-            {% if latest and latest.foundry_local and latest.foundry_local.recent_requests %}
+            <button class="card-header-button" type="button" aria-expanded="false" onclick="toggleSection('foundry-usage-body', this)">
+                <h2>Recent Foundry Local usage</h2>
+                <span class="chevron">▾</span>
+            </button>
+            <div id="foundry-usage-body" class="collapsible-body collapsed">
+                {% if latest and latest.foundry_local and latest.foundry_local.recent_requests %}
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Model</th>
+                                <th>Recent requests</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for name, count in latest.foundry_local.recent_requests.items() %}
+                            <tr>
+                                <td>{{ name }}</td>
+                                <td>{{ count }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                {% else %}
+                    <div class="muted">Recent Foundry Local requests will appear here when the log contains model activity.</div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card section">
+            <button class="card-header-button" type="button" aria-expanded="false" onclick="toggleSection('historical-observations-body', this)">
+                <h2>Historical observations</h2>
+                <span class="chevron">▾</span>
+            </button>
+            <div id="historical-observations-body" class="collapsible-body collapsed">
+                {% if history %}
                 <table>
                     <thead>
                         <tr>
                             <th>Model</th>
-                            <th>Recent requests</th>
+                            <th>Runtime</th>
+                            <th>Times seen</th>
+                            <th>First seen</th>
+                            <th>Last seen</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {% for name, count in latest.foundry_local.recent_requests.items() %}
+                        {% for row in history %}
                         <tr>
-                            <td>{{ name }}</td>
-                            <td>{{ count }}</td>
+                            <td>{{ row.model_name }}</td>
+                            <td>{{ row.runtime }}</td>
+                            <td>{{ row.observations }}</td>
+                            <td>{{ row.first_seen }}</td>
+                            <td>{{ row.last_seen }}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
                 </table>
-            {% else %}
-                <div class="muted">Recent Foundry Local requests will appear here when the log contains model activity.</div>
-            {% endif %}
-        </div>
-
-        <div class="card section">
-            <h2>Historical observations</h2>
-            {% if history %}
-            <table>
-                <thead>
-                    <tr>
-                        <th>Model</th>
-                        <th>Runtime</th>
-                        <th>Times seen</th>
-                        <th>First seen</th>
-                        <th>Last seen</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in history %}
-                    <tr>
-                        <td>{{ row.model_name }}</td>
-                        <td>{{ row.runtime }}</td>
-                        <td>{{ row.observations }}</td>
-                        <td>{{ row.first_seen }}</td>
-                        <td>{{ row.last_seen }}</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-            {% else %}
-                <div class="muted">Historical metrics will appear after scans have been recorded.</div>
-            {% endif %}
+                {% else %}
+                    <div class="muted">Historical metrics will appear after scans have been recorded.</div>
+                {% endif %}
+            </div>
         </div>
     </div>
 
@@ -586,6 +894,39 @@
                 document.getElementById(`panel-${name}`).classList.toggle("active", name === panelName);
                 document.getElementById(`bubble-${name}`).classList.toggle("active", name === panelName);
             }
+        }
+
+        function showMcpDetails() {
+            const section = document.getElementById("mcp-details-body");
+            if (section) {
+                section.classList.remove("collapsed");
+            }
+            const toggle = document.getElementById("mcp-details-toggle");
+            if (toggle) {
+                toggle.setAttribute("aria-expanded", "true");
+            }
+            document.getElementById("mcp-detail-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+
+        function toggleSection(sectionId, button) {
+            const section = document.getElementById(sectionId);
+            if (!section) return;
+            const collapsed = section.classList.toggle("collapsed");
+            if (button) {
+                button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+            }
+        }
+
+        function showDiscoveredModels() {
+            const section = document.getElementById("discovered-models-body");
+            if (section) {
+                section.classList.remove("collapsed");
+            }
+            const toggle = document.querySelector('[onclick*="discovered-models-body"]');
+            if (toggle) {
+                toggle.setAttribute("aria-expanded", "true");
+            }
+            document.getElementById("discovered-models-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }
 
         async function askInventoryQuestion() {
@@ -641,9 +982,160 @@
         }
 
         async function scanNow() {
-            const response = await fetch("/api/scan", { method: "POST" });
-            if (response.ok) {
-                window.location.reload();
+            const button = document.getElementById("scan-button");
+            const originalText = button.textContent;
+            button.disabled = true;
+            button.classList.add("loading");
+            button.textContent = "Scanning...";
+
+            try {
+                const response = await fetch("/api/scan", { method: "POST" });
+                if (response.ok) {
+                    button.textContent = "Scan complete";
+                    window.location.reload();
+                    return;
+                }
+                button.textContent = "Scan failed";
+            } finally {
+                setTimeout(() => {
+                    button.disabled = false;
+                    button.classList.remove("loading");
+                    button.textContent = originalText;
+                }, 1200);
+            }
+        }
+
+        async function runBenchmarks() {
+            const button = document.getElementById("benchmark-button");
+            const status = document.getElementById("benchmark-status");
+            const originalText = button.textContent;
+            const selectedModels = Array.from(document.querySelectorAll('input[name="benchmark-model"]:checked'))
+                .map((item) => item.value);
+
+            if (!selectedModels.length) {
+                status.textContent = "Select at least one model to benchmark.";
+                return;
+            }
+
+            button.disabled = true;
+            button.classList.add("loading");
+            button.textContent = "Benchmarking...";
+            status.textContent = `Running local benchmark across ${selectedModels.length} selected model(s)...`;
+
+            try {
+                const response = await fetch("/api/benchmark", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ selected_models: selectedModels }),
+                });
+                if (response.ok) {
+                    button.textContent = "Benchmark complete";
+                    status.textContent = "Benchmark complete. Refreshing results...";
+                    window.location.reload();
+                    return;
+                }
+                status.textContent = "Benchmark failed.";
+                button.textContent = "Benchmark failed";
+            } catch (error) {
+                status.textContent = error?.message || "Benchmark failed.";
+                button.textContent = "Benchmark failed";
+            } finally {
+                setTimeout(() => {
+                    button.disabled = false;
+                    button.classList.remove("loading");
+                    button.textContent = originalText;
+                }, 1200);
+            }
+        }
+
+        async function runMcpScan() {
+            const button = document.getElementById("mcp-scan-button");
+            const status = document.getElementById("mcp-scan-status");
+            const originalText = button.textContent;
+            button.disabled = true;
+            button.classList.add("loading");
+            button.textContent = "Scanning...";
+            status.textContent = "Running MCP Scan across discovered configs...";
+
+            try {
+                const response = await fetch("/api/scan", { method: "POST" });
+                if (response.ok) {
+                    status.textContent = "MCP Scan complete. Refreshing results...";
+                    button.textContent = "Scan complete";
+                    window.location.reload();
+                    return;
+                }
+                status.textContent = "MCP Scan failed.";
+                button.textContent = "Scan failed";
+            } catch (error) {
+                status.textContent = error?.message || "MCP Scan failed.";
+                button.textContent = "Scan failed";
+            } finally {
+                setTimeout(() => {
+                    button.disabled = false;
+                    button.classList.remove("loading");
+                    button.textContent = originalText;
+                }, 1200);
+            }
+        }
+
+        async function searchBenchmarkModels() {
+            const button = document.getElementById("benchmark-search-button");
+            const status = document.getElementById("benchmark-status");
+            const originalText = button.textContent;
+            button.disabled = true;
+            button.classList.add("loading");
+            button.textContent = "Searching...";
+            status.textContent = "Searching C: drive models for benchmark selection...";
+
+            try {
+                const response = await fetch("/api/scan", { method: "POST" });
+                if (response.ok) {
+                    status.textContent = "Model search complete. Refreshing...";
+                    window.location.reload();
+                    return;
+                }
+                status.textContent = "Model search failed.";
+                button.textContent = "Search failed";
+            } catch (error) {
+                status.textContent = error?.message || "Model search failed.";
+                button.textContent = "Search failed";
+            } finally {
+                setTimeout(() => {
+                    button.disabled = false;
+                    button.classList.remove("loading");
+                    button.textContent = originalText;
+                }, 1200);
+            }
+        }
+
+        async function resetBenchmarks() {
+            const button = document.getElementById("benchmark-reset-button");
+            const status = document.getElementById("benchmark-status");
+            const originalText = button.textContent;
+            button.disabled = true;
+            button.classList.add("loading");
+            button.textContent = "Resetting...";
+            status.textContent = "Resetting benchmark results...";
+
+            try {
+                const response = await fetch("/api/benchmark/reset", { method: "POST" });
+                if (response.ok) {
+                    status.textContent = "Benchmark results reset. Refreshing...";
+                    window.location.reload();
+                    return;
+                }
+                status.textContent = "Benchmark reset failed.";
+                button.textContent = "Reset failed";
+            } catch (error) {
+                status.textContent = error?.message || "Benchmark reset failed.";
+                button.textContent = "Reset failed";
+            } finally {
+                setTimeout(() => {
+                    button.disabled = false;
+                    button.classList.remove("loading");
+                    button.textContent = originalText;
+                }, 1200);
             }
         }
     </script>

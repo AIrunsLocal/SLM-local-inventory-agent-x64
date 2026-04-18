@@ -1,13 +1,15 @@
 # AI Runs Local: Model Inventory Agent
 
-This is a private, local-first dashboard for a Copilot+ PC. It inventories AI models discovered on the machine, aggregates snapshots from your other devices, and highlights acceleration support including NPU-capable ONNX Runtime providers when available.
+This is a local-first dashboard for a Copilot+ PC. It inventories AI models discovered on the machine, aggregates snapshots from your other devices, highlights acceleration support including NPU-capable ONNX Runtime providers when available, and surfaces MCP security scan results.
 
 ## What it does
 
 - Finds common local model installs and caches such as Ollama, LM Studio, Hugging Face, GGUF, ONNX files, and connected USB storage.
 - Records useful metrics like storage footprint, first seen, last seen, runtime source, and repeated observations over time.
+- Benchmarks runnable local models on the C drive to compare prompt latency and approximate throughput on your hardware; USB-connected drive models are excluded from the benchmark pass.
 - Aggregates device snapshots from a shared folder or LAN POSTs so the system stays on your hardware.
 - Prefers `QNNExecutionProvider` when available, then `DmlExecutionProvider`, then CPU for any future ONNX-based local inference extensions.
+- Runs a local MCP Shield analyzer inspired by the HACKATHON25 implementation and uses your local Foundry/NPU path for assisted policy review when available.
 
 ## Run it
 

@@ -9,8 +9,11 @@ import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from typing import Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 import psutil
 
@@ -20,6 +23,8 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "data"
 SNAPSHOT_DIR = DATA_DIR / "devices"
 DB_PATH = DATA_DIR / "metrics.db"
+MCP_CACHE_PATH = DATA_DIR / "mcp_security_cache.json"
+BENCHMARK_CACHE_PATH = DATA_DIR / "model_benchmarks_cache.json"
 
 MODEL_EXTENSIONS = {".gguf", ".onnx", ".safetensors", ".bin", ".pt", ".pth"}
 SKIP_DIRS = {
@@ -70,6 +75,696 @@ def load_json(path: Path) -> dict[str, Any]:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def load_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def display_model_name(model_name: str | None) -> str | None:
+    if not model_name:
+        return None
+
+    lowered = str(model_name).lower()
+    if "phisilica" in lowered or "phi-silica" in lowered or "phi silica" in lowered:
+        return "Phi Silica"
+    if "phi-4-mini" in lowered:
+        return "Phi-4 Mini"
+
+    return str(model_name).split(":", 1)[0]
+
+
+def normalize_model_note(note: str | None, raw_model_name: str | None) -> str:
+    text = str(note or "").strip()
+    if not text:
+        return ""
+
+    friendly_name = display_model_name(raw_model_name)
+    if raw_model_name and friendly_name and raw_model_name in text:
+        return text.replace(str(raw_model_name), friendly_name)
+    return text
+
+
+def normalize_mcp_security_report(report: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(report, dict):
+        return report
+
+    raw_model_name = str(report.get("analysis_model") or "").strip() or None
+    if raw_model_name:
+        report["analysis_model"] = display_model_name(raw_model_name)
+    report["analysis_note"] = normalize_model_note(report.get("analysis_note"), raw_model_name)
+
+    for item in report.get("config_results", []):
+        if not isinstance(item, dict):
+            continue
+        item_raw_model_name = str(item.get("analysis_model") or "").strip() or None
+        if item_raw_model_name:
+            item["analysis_model"] = display_model_name(item_raw_model_name)
+        item["analysis_note"] = normalize_model_note(item.get("analysis_note"), item_raw_model_name)
+
+    return report
+
+
+def normalize_model_key(model_name: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(model_name or "").lower())
+
+
+def detect_processor_vendor(
+    cpu_name: str | None,
+    cpu_manufacturer: str | None,
+    system_model: str | None = None,
+) -> str | None:
+    combined = " ".join(
+        part for part in (cpu_name, cpu_manufacturer, system_model) if str(part or "").strip()
+    ).lower()
+    if any(token in combined for token in ("qualcomm", "snapdragon", "hexagon", "microsoft sq")):
+        return "Qualcomm"
+    if any(token in combined for token in ("intel", "genuineintel", "core ultra", "ai boost")):
+        return "Intel"
+    if any(token in combined for token in ("amd", "authenticamd", "ryzen ai", "ryzen")):
+        return "AMD"
+    return None
+
+
+def format_copilot_pc_label(system_model: str | None, cpu_vendor: str | None) -> str | None:
+    label = str(system_model or "").strip()
+    if not label:
+        return cpu_vendor
+
+    cleaned = re.sub(r"\s+for\s+business\b", "", label, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(\d+)(?:st|nd|rd|th)\s+edition\b", r"\1", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+with\s+(intel|qualcomm|amd)\b.*$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,")
+
+    if cpu_vendor and cpu_vendor.lower() not in cleaned.lower():
+        return f"{cleaned}, {cpu_vendor}"
+    return cleaned
+
+
+def detect_device_profile() -> dict[str, Any]:
+    details = powershell_json(
+        (
+            "$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1 Manufacturer, Model; "
+            "$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, Manufacturer; "
+            "\"$($cs.Manufacturer)|$($cs.Model)|$($cpu.Name)|$($cpu.Manufacturer)\""
+        )
+    )
+
+    manufacturer = ""
+    system_model = ""
+    cpu_name = platform.processor() or ""
+    cpu_manufacturer = ""
+
+    if details:
+        parts = details[0].split("|", 3)
+        manufacturer = parts[0].strip() if len(parts) > 0 else ""
+        system_model = parts[1].strip() if len(parts) > 1 else ""
+        cpu_name = parts[2].strip() if len(parts) > 2 else cpu_name
+        cpu_manufacturer = parts[3].strip() if len(parts) > 3 else ""
+
+    cpu_vendor = detect_processor_vendor(cpu_name, cpu_manufacturer, system_model)
+    return {
+        "device_manufacturer": manufacturer,
+        "device_model": system_model,
+        "processor_name": cpu_name,
+        "processor_vendor": cpu_vendor,
+        "copilot_pc_type": format_copilot_pc_label(system_model, cpu_vendor),
+    }
+
+
+def estimate_token_count(text: str | None) -> int:
+    words = re.findall(r"\S+", str(text or ""))
+    return max(1, int(round(len(words) * 1.3))) if words else 0
+
+
+def estimated_backend_power_watts(backend: str | None) -> float:
+    label = str(backend or "").upper()
+    if label == "NPU":
+        return 4.5
+    if label == "GPU":
+        return 35.0
+    return 18.0
+
+
+def reset_model_benchmarks() -> dict[str, Any]:
+    if BENCHMARK_CACHE_PATH.exists():
+        try:
+            BENCHMARK_CACHE_PATH.unlink()
+        except OSError:
+            pass
+
+    return {
+        "available": True,
+        "status": "not_run",
+        "status_message": "Benchmark results were reset. Select one or more C: drive models, then run benchmark.",
+        "last_run": None,
+        "results": [],
+        "analysis_backend": "CPU",
+        "fastest_model": None,
+        "best_tokens_per_second": None,
+        "candidate_models": [],
+        "selected_models": [],
+        "best_efficiency_model": None,
+    }
+
+
+def fetch_json(url: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    request = Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    with urlopen(request, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def choose_npu_mcp_model(foundry_local: dict[str, Any] | None) -> tuple[str | None, str | None, str]:
+    endpoint = str((foundry_local or {}).get("service_endpoint") or "").strip()
+    if not endpoint:
+        return None, None, "No local Foundry endpoint is available for NPU scanning."
+
+    try:
+        payload = fetch_json(f"{endpoint.rstrip('/')}/v1/models")
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+        return endpoint, None, f"The local Foundry endpoint could not be reached for NPU scanning: {exc}"
+
+    models = [str(item.get("id")) for item in payload.get("data", []) if item.get("id")]
+    preferred = next((model for model in models if "npu" in model.lower()), None)
+    if preferred:
+        return endpoint, preferred, f"NPU-assisted review is active via {display_model_name(preferred)}."
+
+    return endpoint, None, "No NPU-tagged local Foundry model is currently available for MCP scanning."
+
+
+def choose_benchmark_models(
+    endpoint_models: list[str],
+    foundry_local: dict[str, Any] | None,
+    discovered_models: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    installed_keys = {
+        normalize_model_key(model.get("name"))
+        for model in (discovered_models or [])
+        if model.get("runtime") == "foundry-local"
+    }
+    recent_keys = {
+        normalize_model_key(name)
+        for name in (foundry_local or {}).get("recent_requests", {}).keys()
+    }
+
+    ranked: list[tuple[int, str]] = []
+    for model_id in endpoint_models:
+        score = 0
+        key = normalize_model_key(model_id)
+        lowered = str(model_id).lower()
+        if "npu" in lowered:
+            score += 100
+        if key in recent_keys:
+            score += 40
+        if key in installed_keys:
+            score += 25
+        if "mini" in lowered or "small" in lowered:
+            score += 10
+        ranked.append((score, model_id))
+
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    selected: list[str] = []
+    seen: set[str] = set()
+    for _, model_id in ranked:
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        selected.append(model_id)
+        if len(selected) >= 4:
+            break
+    return selected
+
+
+def backend_for_model(model_id: str, preferred_backend: str) -> str:
+    lowered = str(model_id).lower()
+    if "cpu" in lowered:
+        return "CPU"
+    if "npu" in lowered:
+        return "NPU"
+    if any(token in lowered for token in ("gpu", "cuda", "directml", "dml")):
+        return "GPU"
+    return preferred_backend
+
+
+def benchmark_candidate_models(
+    endpoint_models: list[str],
+    discovered_models: list[dict[str, Any]] | None,
+    preferred_backend: str,
+) -> list[dict[str, Any]]:
+    endpoint_by_key: dict[str, list[str]] = {}
+    for model_id in endpoint_models:
+        endpoint_by_key.setdefault(normalize_model_key(model_id), []).append(model_id)
+
+    candidates: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    matched_endpoint_ids: set[str] = set()
+
+    c_drive_models = [
+        model
+        for model in (discovered_models or [])
+        if str(model.get("drive", "")).upper() == "C:" and not model.get("on_usb")
+    ]
+    c_drive_models.sort(key=lambda model: (str(model.get("runtime", "")), str(model.get("name", "")).lower()))
+
+    for model in c_drive_models:
+        label = str(model.get("name") or "Unknown model")
+        runtime = str(model.get("runtime") or "file-scan")
+        match_candidates = endpoint_by_key.get(normalize_model_key(label), [])
+        benchmark_model_id = match_candidates[0] if match_candidates else None
+        if benchmark_model_id:
+            matched_endpoint_ids.add(benchmark_model_id)
+
+        candidate_id = benchmark_model_id or f"inventory::{model.get('path')}"
+        if candidate_id in seen_ids:
+            continue
+        seen_ids.add(candidate_id)
+        candidates.append(
+            {
+                "id": candidate_id,
+                "label": label,
+                "backend": backend_for_model(benchmark_model_id or label, preferred_backend),
+                "location": str(model.get("location") or "C: drive"),
+                "runtime": runtime,
+                "path": model.get("path"),
+                "benchmark_model_id": benchmark_model_id,
+                "benchmarkable": bool(benchmark_model_id),
+            }
+        )
+
+    for model_id in endpoint_models:
+        if model_id in matched_endpoint_ids:
+            continue
+        if model_id in seen_ids:
+            continue
+        seen_ids.add(model_id)
+        candidates.append(
+            {
+                "id": model_id,
+                "label": display_model_name(model_id) or model_id,
+                "backend": backend_for_model(model_id, preferred_backend),
+                "location": "Foundry Local endpoint",
+                "runtime": "foundry-local",
+                "path": None,
+                "benchmark_model_id": model_id,
+                "benchmarkable": True,
+            }
+        )
+
+    runtime_priority = {
+        "foundry-local": 0,
+        "windows-ai": 1,
+        "openvino": 2,
+        "onnx": 3,
+        "ollama": 4,
+        "lm-studio": 5,
+        "hugging-face": 6,
+        "file-scan": 7,
+    }
+    candidates.sort(
+        key=lambda item: (
+            not bool(item.get("benchmarkable")),
+            runtime_priority.get(str(item.get("runtime", "")), 99),
+            str(item.get("label", "")).lower(),
+        )
+    )
+    return candidates
+
+
+def run_model_benchmarks(
+    foundry_local: dict[str, Any] | None,
+    acceleration: dict[str, Any] | None,
+    discovered_models: list[dict[str, Any]] | None = None,
+    selected_model_ids: list[str] | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    ensure_data_dirs()
+    cached = load_json(BENCHMARK_CACHE_PATH) if BENCHMARK_CACHE_PATH.exists() else {}
+
+    endpoint = str((foundry_local or {}).get("service_endpoint") or "").strip()
+    preferred_backend = str((acceleration or {}).get("preferred_backend", "cpu")).upper()
+    if not endpoint:
+        return {
+            "available": False,
+            "status": "unavailable",
+            "status_message": "Foundry Local is not running, so C: drive benchmarking is unavailable right now.",
+            "last_run": None,
+            "results": [],
+            "analysis_backend": preferred_backend,
+            "fastest_model": None,
+            "best_tokens_per_second": None,
+            "candidate_models": [],
+            "selected_models": [],
+            "best_efficiency_model": None,
+        }
+
+    try:
+        payload = fetch_json(f"{endpoint.rstrip('/')}/v1/models")
+        endpoint_models = [str(item.get("id")) for item in payload.get("data", []) if item.get("id")]
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+        result = {
+            "available": False,
+            "status": "error",
+            "status_message": f"Could not query the local model endpoint for C: drive benchmarking: {exc}",
+            "last_run": utc_now(),
+            "results": [],
+            "analysis_backend": preferred_backend,
+            "fastest_model": None,
+            "best_tokens_per_second": None,
+            "candidate_models": [],
+            "selected_models": [],
+            "best_efficiency_model": None,
+        }
+        BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return result
+
+    candidates = benchmark_candidate_models(endpoint_models, discovered_models, preferred_backend)
+
+    if not force:
+        if cached:
+            cached["candidate_models"] = candidates
+            selected_lookup = {item.get("id") for item in cached.get("selected_models", []) if isinstance(item, dict)}
+            cached["selected_models"] = [item for item in candidates if item.get("id") in selected_lookup]
+            if "selected_models" not in cached:
+                cached["selected_models"] = []
+            return cached
+        return {
+            "available": True,
+            "status": "not_run",
+            "status_message": "Select one or more C: drive models, then run benchmark. USB-connected drive models are not tested here.",
+            "last_run": None,
+            "results": [],
+            "analysis_backend": preferred_backend,
+            "fastest_model": None,
+            "best_tokens_per_second": None,
+            "candidate_models": candidates,
+            "selected_models": [],
+            "best_efficiency_model": None,
+        }
+
+    candidate_by_id = {item["id"]: item for item in candidates}
+    if selected_model_ids is not None:
+        selected_lookup = {str(model_id) for model_id in selected_model_ids if str(model_id).strip()}
+        selected_candidates = [candidate_by_id[item_id] for item_id in selected_lookup if item_id in candidate_by_id]
+    else:
+        default_ids = set(choose_benchmark_models(endpoint_models, foundry_local, discovered_models))
+        selected_candidates = [
+            item for item in candidates if item.get("benchmark_model_id") in default_ids or item.get("id") in default_ids
+        ]
+
+    runnable_candidates = [item for item in selected_candidates if item.get("benchmark_model_id")]
+    if not selected_candidates:
+        no_explicit_selection = selected_model_ids is not None and not any(
+            str(model_id).strip() for model_id in selected_model_ids
+        )
+        result = {
+            "available": True,
+            "status": "no_models",
+            "status_message": (
+                "Select one or more C: drive models to run the benchmark."
+                if no_explicit_selection
+                else (
+                    "None of the selected C: drive models are currently runnable from Foundry."
+                    if selected_model_ids is not None
+                    else "No runnable C: drive models were returned by Foundry for benchmarking."
+                )
+            ),
+            "last_run": utc_now(),
+            "results": [],
+            "analysis_backend": preferred_backend,
+            "fastest_model": None,
+            "best_tokens_per_second": None,
+            "candidate_models": candidates,
+            "selected_models": [],
+            "best_efficiency_model": None,
+        }
+        BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return result
+
+    benchmark_results: list[dict[str, Any]] = []
+    seen_runnable_ids: set[str] = set()
+    for candidate in selected_candidates:
+        benchmark_model_id = candidate.get("benchmark_model_id")
+        if not benchmark_model_id:
+            benchmark_results.append(
+                {
+                    "model": candidate.get("label"),
+                    "model_id": candidate.get("id"),
+                    "backend": candidate.get("backend"),
+                    "latency_ms": None,
+                    "tokens_per_second": None,
+                    "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend")),
+                    "tokens_per_watt": None,
+                    "estimated_energy_wh": None,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "status": "inventory-only",
+                    "preview": "Discovered on C: drive, but no active local runtime endpoint is available for a direct benchmark.",
+                }
+            )
+            continue
+
+        if benchmark_model_id in seen_runnable_ids:
+            continue
+        seen_runnable_ids.add(benchmark_model_id)
+        started = perf_counter()
+        try:
+            response = fetch_json(
+                f"{endpoint.rstrip('/')}/v1/chat/completions",
+                {
+                    "model": benchmark_model_id,
+                    "temperature": 0.0,
+                    "max_tokens": 48,
+                    "stream": False,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": "In one short sentence, say that local AI benchmarking is working.",
+                        }
+                    ],
+                },
+            )
+            elapsed_seconds = max(perf_counter() - started, 0.001)
+            message = str((((response.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
+            usage = response.get("usage", {}) or {}
+            prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+            completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+            total_tokens = int(usage.get("total_tokens", 0) or 0)
+            if completion_tokens <= 0:
+                completion_tokens = estimate_token_count(message)
+            if total_tokens <= 0:
+                total_tokens = prompt_tokens + completion_tokens
+            backend_label = str(candidate.get("backend") or preferred_backend)
+            estimated_power = estimated_backend_power_watts(backend_label)
+            tokens_per_watt = round((completion_tokens / elapsed_seconds) / estimated_power, 3) if completion_tokens else None
+            estimated_energy_wh = round(estimated_power * elapsed_seconds / 3600, 4)
+            benchmark_results.append(
+                {
+                    "model": candidate.get("label") or display_model_name(benchmark_model_id),
+                    "model_id": benchmark_model_id,
+                    "backend": backend_label,
+                    "latency_ms": round(elapsed_seconds * 1000, 1),
+                    "tokens_per_second": round(completion_tokens / elapsed_seconds, 2) if completion_tokens else None,
+                    "estimated_power_watts": estimated_power,
+                    "tokens_per_watt": tokens_per_watt,
+                    "estimated_energy_wh": estimated_energy_wh,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_tokens,
+                    "status": "ok",
+                    "preview": message[:120],
+                }
+            )
+        except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, KeyError, TypeError) as exc:
+            benchmark_results.append(
+                {
+                    "model": candidate.get("label") or display_model_name(benchmark_model_id),
+                    "model_id": benchmark_model_id,
+                    "backend": candidate.get("backend") or preferred_backend,
+                    "latency_ms": None,
+                    "tokens_per_second": None,
+                    "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend") or preferred_backend),
+                    "tokens_per_watt": None,
+                    "estimated_energy_wh": None,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "status": "error",
+                    "preview": str(exc),
+                }
+            )
+
+    successful = [item for item in benchmark_results if item.get("status") == "ok" and item.get("latency_ms") is not None]
+    fastest = min(successful, key=lambda item: float(item.get("latency_ms", 0)), default=None)
+    best_tps = max(
+        (float(item.get("tokens_per_second", 0) or 0) for item in successful),
+        default=0.0,
+    )
+    best_efficiency = max(
+        successful,
+        key=lambda item: float(item.get("tokens_per_watt", 0) or 0),
+        default=None,
+    )
+
+    result = {
+        "available": True,
+        "status": "ok" if successful else "error",
+        "status_message": (
+            f"Benchmarked {len(successful)} runnable C: drive model(s). "
+            + (
+                f"{len([item for item in benchmark_results if item.get('status') == 'inventory-only'])} selected model(s) were inventory-only. "
+                if any(item.get("status") == "inventory-only" for item in benchmark_results)
+                else ""
+            )
+            + "USB-connected drive models are not tested."
+            if successful
+            else "No selected C: drive models completed the benchmark successfully."
+        ),
+        "last_run": utc_now(),
+        "results": benchmark_results,
+        "analysis_backend": preferred_backend,
+        "fastest_model": fastest.get("model") if fastest else None,
+        "best_tokens_per_second": round(best_tps, 2) if best_tps else None,
+        "best_efficiency_model": best_efficiency.get("model") if best_efficiency else None,
+        "candidate_models": candidates,
+        "selected_models": selected_candidates,
+    }
+    BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
+def parse_json_object_from_text(raw_text: str) -> dict[str, Any]:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        return {}
+    try:
+        return json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return {}
+
+
+def review_mcp_config_with_npu(
+    config_path: Path,
+    servers: dict[str, dict[str, Any]],
+    foundry_local: dict[str, Any] | None,
+) -> dict[str, Any]:
+    endpoint, model, status_message = choose_npu_mcp_model(foundry_local)
+    result = {
+        "npu_assisted": False,
+        "analysis_backend": "CPU",
+        "analysis_model": None,
+        "analysis_note": status_message or "Using deterministic local rules only.",
+        "findings": [],
+    }
+
+    if not endpoint or not model or not servers:
+        return result
+
+    config_summary = []
+    for server_name, server_config in list(servers.items())[:8]:
+        config_summary.append(
+            {
+                "server": server_name,
+                "command": server_config.get("command"),
+                "args": server_config.get("args", []),
+                "url": server_config.get("url"),
+                "env_keys": sorted(list((server_config.get("env") or {}).keys()))[:12],
+            }
+        )
+
+    payload = {
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 300,
+        "stream": False,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are reviewing MCP server configs for concrete security risks. "
+                    "Respond with JSON only using this exact shape: "
+                    '{"summary":"...","findings":[{"server":"...","issue":"...","risk":"LOW|MEDIUM|HIGH"}]}. '
+                    "Only report risks that are directly evident from the provided command, args, url, or env keys. "
+                    "Do not flag ordinary local node/python execution, fixed local file paths, or normal hardcoded arguments by themselves."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Review this MCP config from {config_path}.\n"
+                    f"Config summary:\n{json.dumps(config_summary, indent=2)}"
+                ),
+            },
+        ],
+    }
+
+    try:
+        response = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
+        content = str(
+            (((response.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        ).strip()
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, KeyError, TypeError) as exc:
+        result["analysis_note"] = f"NPU review could not complete: {exc}"
+        return result
+
+    parsed = parse_json_object_from_text(content)
+    friendly_model_name = display_model_name(model)
+    result["npu_assisted"] = True
+    result["analysis_backend"] = "NPU"
+    result["analysis_model"] = friendly_model_name
+    result["analysis_note"] = str(
+        parsed.get("summary") or status_message or f"NPU-assisted review is active via {friendly_model_name}."
+    )
+
+    for item in parsed.get("findings", [])[:8]:
+        issue = str(item.get("issue", "")).strip()
+        server = str(item.get("server", "npu-review")).strip() or "npu-review"
+        risk = str(item.get("risk", "LOW")).upper().strip() or "LOW"
+        lowered_issue = issue.lower()
+        concrete_risk_hints = (
+            "encoded",
+            "obfuscat",
+            "invoke",
+            "delete",
+            "remove",
+            "shell",
+            "remote",
+            "network",
+            "credential",
+            "secret",
+            "token",
+            "password",
+            "http",
+            "https",
+            "download",
+            "command injection",
+        )
+        if issue and risk in {"MEDIUM", "HIGH"} and any(hint in lowered_issue for hint in concrete_risk_hints):
+            result["findings"].append(
+                {
+                    "server": server,
+                    "tool": "npu-policy",
+                    "issue": issue,
+                    "risk": risk,
+                    "config_path": str(config_path),
+                }
+            )
+
+    return result
 
 
 def backend_hint_from_text(*values: str | None) -> str | None:
@@ -145,7 +840,17 @@ def classify_model_location(path: Path, usb_roots: dict[str, str] | None = None)
     if ".foundry\\cache\\models" in lowered:
         return "Foundry Local cache", False
     if ".hybrid-ai-use-case-builder\\cache\\models" in lowered:
-        return "Hybrid AI Use Case Builder cache", False
+        return "Foundry on Windows cache", False
+    if (
+        ".aitk\\models" in lowered
+        or "windows-ai-studio" in lowered
+        or "\\packages\\microsoftwindows.client.aix" in lowered
+        or "\\packages\\microsoftwindows.client.coreai" in lowered
+        or "\\packages\\windowsworkload." in lowered
+        or "\\microsoft\\office\\ai\\" in lowered
+        or "silica" in lowered
+    ):
+        return "Windows AI cache", False
     if ".ollama\\models" in lowered:
         return "Ollama cache", False
     if "lm studio" in lowered or "lm-studio" in lowered:
@@ -299,7 +1004,295 @@ def detect_foundry_local() -> dict[str, Any]:
     }
 
 
+def discover_mcp_configs() -> list[Path]:
+    home = Path.home()
+    appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+    explicit_candidates = [
+        appdata / "Claude" / "claude_desktop_config.json",
+        home / ".cursor" / "mcp.json",
+        home / ".mcp" / "config.json",
+        home / ".continue" / "config.json",
+        home / "DEV" / "mcp-servers" / "mcp.json",
+        home / ".vscode" / "extensions" / "ms-windows-ai-studio.windows-ai-studio-1.0.0-win32-x64" / "resources" / "mcp" / "mcp.json",
+        home / ".vscode" / "extensions" / "ms-windows-ai-studio.windows-ai-studio-1.0.0-win32-x64" / "resources" / "mcp" / "override-mcp.json",
+    ]
+    search_roots = [
+        home / ".mcp",
+        home / ".cursor",
+        home / ".continue",
+        home / "DEV",
+        appdata / "Claude",
+        appdata / "Code" / "User" / "globalStorage",
+    ]
+
+    discovered: list[Path] = []
+    seen: set[str] = set()
+    for candidate in explicit_candidates:
+        if candidate.exists():
+            key = str(candidate.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                discovered.append(candidate.resolve())
+
+    patterns = ("*mcp*.json", "*claude*config*.json", "*cline*.json")
+    for root in search_roots:
+        if not root.exists():
+            continue
+        for pattern in patterns:
+            for path in root.rglob(pattern):
+                if not path.is_file():
+                    continue
+                text = load_text(path)
+                if not any(token in text for token in ('"mcpConfig"', '"mcpServers"', '"type"', '"command"', '"url"')):
+                    continue
+                key = str(path.resolve()).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                discovered.append(path.resolve())
+
+    return discovered[:12]
+
+
+def extract_mcp_servers(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    if not isinstance(config, dict):
+        return {}
+
+    for candidate in (
+        config.get("mcpServers"),
+        config.get("mcp_servers"),
+        config.get("servers"),
+        (config.get("mcpConfig") or {}).get("mcpServers") if isinstance(config.get("mcpConfig"), dict) else None,
+    ):
+        if isinstance(candidate, dict):
+            return {str(name): value for name, value in candidate.items() if isinstance(value, dict)}
+
+    return {}
+
+
+def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_path: Path) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    command = str(server_config.get("command", "") or "")
+    url = str(server_config.get("url", "") or "")
+    args = " ".join(str(item) for item in (server_config.get("args") or []))
+    env_blob = json.dumps(server_config.get("env", {}), ensure_ascii=False)
+
+    shell_commands = {"powershell", "pwsh", "cmd", "bash", "sh"}
+    command_name = Path(command).name.lower().replace(".exe", "")
+
+    if not command and not url:
+        findings.append(
+            {
+                "server": server_name,
+                "tool": "server-definition",
+                "issue": "Server is missing both a command and a URL target.",
+                "risk": "MEDIUM",
+                "config_path": str(config_path),
+            }
+        )
+
+    if command_name in shell_commands:
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name,
+                "issue": "Shell-based execution increases the attack surface for this MCP server.",
+                "risk": "HIGH",
+                "config_path": str(config_path),
+            }
+        )
+
+    if re.search(r"(?i)(-enc|-encodedcommand|invoke-expression|\biex\b|remove-item|del\s+/f|rd\s+/s)", args):
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name or "command-args",
+                "issue": "Potentially destructive or obfuscated shell arguments were detected.",
+                "risk": "HIGH",
+                "config_path": str(config_path),
+            }
+        )
+
+    if re.search(r"(?i)(invoke-webrequest|curl|wget|http://|https://)", f"{url} {args}"):
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name or "remote-access",
+                "issue": "Remote network access is configured and should be explicitly trusted.",
+                "risk": "MEDIUM",
+                "config_path": str(config_path),
+            }
+        )
+
+    if re.search(r"(?i)(api[_-]?key|token|secret|password)", env_blob):
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name or "environment",
+                "issue": "Credential-like environment values are referenced by this server.",
+                "risk": "LOW",
+                "config_path": str(config_path),
+            }
+        )
+
+    return findings
+
+
+def scan_mcp_config_local(config_path: Path, foundry_local: dict[str, Any] | None = None) -> dict[str, Any]:
+    result = {
+        "config_path": str(config_path),
+        "servers_found": 0,
+        "findings_total": 0,
+        "risk_counts": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
+        "findings": [],
+        "status": "ok",
+        "status_message": "",
+        "npu_assisted": False,
+        "analysis_backend": "CPU",
+        "analysis_model": None,
+        "analysis_note": "Using deterministic local rules only.",
+    }
+
+    config = load_json(config_path)
+    if not config:
+        result["status"] = "error"
+        result["status_message"] = "The MCP config could not be parsed as JSON."
+        return result
+
+    servers = extract_mcp_servers(config)
+    result["servers_found"] = len(servers)
+
+    if not servers:
+        result["status"] = "no_servers"
+        result["status_message"] = "No MCP servers found in this config."
+        return result
+
+    for server_name, server_config in servers.items():
+        findings = analyze_mcp_server(server_name, server_config, config_path)
+        for finding in findings:
+            risk = str(finding.get("risk", "LOW")).upper()
+            if risk not in result["risk_counts"]:
+                result["risk_counts"][risk] = 0
+            result["risk_counts"][risk] += 1
+            result["findings"].append(finding)
+            result["findings_total"] += 1
+
+    npu_review = review_mcp_config_with_npu(config_path, servers, foundry_local)
+    result["npu_assisted"] = bool(npu_review.get("npu_assisted"))
+    result["analysis_backend"] = str(npu_review.get("analysis_backend", "CPU"))
+    result["analysis_model"] = npu_review.get("analysis_model")
+    result["analysis_note"] = str(npu_review.get("analysis_note", result["analysis_note"]))
+
+    seen_findings = {
+        (
+            str(item.get("server", "")),
+            str(item.get("issue", "")),
+            str(item.get("risk", "")),
+        )
+        for item in result["findings"]
+    }
+    for finding in npu_review.get("findings", []):
+        key = (
+            str(finding.get("server", "")),
+            str(finding.get("issue", "")),
+            str(finding.get("risk", "")),
+        )
+        if key in seen_findings:
+            continue
+        seen_findings.add(key)
+        risk = str(finding.get("risk", "LOW")).upper()
+        if risk not in result["risk_counts"]:
+            result["risk_counts"][risk] = 0
+        result["risk_counts"][risk] += 1
+        result["findings"].append(finding)
+        result["findings_total"] += 1
+
+    if result["findings_total"] > 0:
+        result["status"] = "issues_found"
+        result["status_message"] = f"{result['findings_total']} security findings detected."
+    else:
+        result["status"] = "clean"
+        result["status_message"] = "No vulnerabilities detected in scanned MCP servers."
+
+    return result
+
+
+def scan_mcp_security(
+    force: bool = False,
+    foundry_local: dict[str, Any] | None = None,
+    acceleration: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ensure_data_dirs()
+    if not force and MCP_CACHE_PATH.exists():
+        cached = load_json(MCP_CACHE_PATH)
+        if cached and cached.get("tool") == "HACKATHON25-MCPShield" and "analysis_backend" in cached:
+            return normalize_mcp_security_report(cached)
+
+    configs = discover_mcp_configs()
+    aggregate = {
+        "available": True,
+        "tool": "HACKATHON25-MCPShield",
+        "configs_found": len(configs),
+        "configs_scanned": 0,
+        "servers_found": 0,
+        "findings_total": 0,
+        "risk_counts": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
+        "findings": [],
+        "candidate_paths": [str(path) for path in configs],
+        "config_results": [],
+        "last_scan": utc_now(),
+        "status_message": "",
+        "npu_assisted": False,
+        "analysis_backend": str((acceleration or {}).get("preferred_backend", "cpu")).upper(),
+        "analysis_model": None,
+        "analysis_note": "Using deterministic local rules only.",
+    }
+
+    if not configs:
+        aggregate["status_message"] = "No MCP configuration files were discovered on this device."
+        MCP_CACHE_PATH.write_text(json.dumps(aggregate, indent=2), encoding="utf-8")
+        return aggregate
+
+    for config_path in configs:
+        parsed = scan_mcp_config_local(config_path, foundry_local=foundry_local)
+        aggregate["config_results"].append(parsed)
+        aggregate["configs_scanned"] += 1
+        aggregate["servers_found"] += int(parsed.get("servers_found", 0))
+        aggregate["findings_total"] += int(parsed.get("findings_total", 0))
+        aggregate["findings"].extend(parsed.get("findings", []))
+        if parsed.get("npu_assisted"):
+            aggregate["npu_assisted"] = True
+            aggregate["analysis_backend"] = "NPU"
+            aggregate["analysis_model"] = parsed.get("analysis_model")
+            aggregate["analysis_note"] = parsed.get("analysis_note", aggregate["analysis_note"])
+        for risk, count in parsed.get("risk_counts", {}).items():
+            aggregate["risk_counts"][risk] = aggregate["risk_counts"].get(risk, 0) + int(count)
+
+    if aggregate["findings_total"] > 0:
+        aggregate["status_message"] = (
+            f"{aggregate['findings_total']} MCP security findings detected across "
+            f"{aggregate['servers_found']} configured server(s)."
+        )
+    elif aggregate["servers_found"] > 0:
+        aggregate["status_message"] = (
+            f"{aggregate['servers_found']} configured MCP server(s) scanned with no policy issues detected."
+        )
+    else:
+        aggregate["status_message"] = "No active MCP servers were found in discovered configs."
+
+    if aggregate["npu_assisted"] and aggregate.get("analysis_model"):
+        aggregate["analysis_note"] = f"NPU-assisted review ran locally via {aggregate['analysis_model']}."
+    elif not aggregate["npu_assisted"]:
+        aggregate["analysis_backend"] = "CPU"
+        aggregate["analysis_note"] = aggregate.get("analysis_note") or "NPU review was unavailable, so the scan used local deterministic rules."
+
+    aggregate = normalize_mcp_security_report(aggregate)
+    MCP_CACHE_PATH.write_text(json.dumps(aggregate, indent=2), encoding="utf-8")
+    return aggregate
+
+
 def detect_acceleration(foundry_local: dict[str, Any] | None = None) -> dict[str, Any]:
+    device_profile = detect_device_profile()
     raw_npu_devices = powershell_json(
         (
             "Get-CimInstance Win32_PnPEntity | "
@@ -341,6 +1334,7 @@ def detect_acceleration(foundry_local: dict[str, Any] | None = None) -> dict[str
         "onnx_runtime_version": onnx_package,
         "onnx_providers": providers,
         "preferred_backend": preferred,
+        **device_profile,
     }
 
 
@@ -439,6 +1433,19 @@ def iter_model_files(root: Path, max_depth: int) -> list[Path]:
 
 def runtime_from_path(path: Path) -> str:
     lowered = str(path).lower()
+    if ".foundry\\cache\\models" in lowered or ".hybrid-ai-use-case-builder\\cache\\models" in lowered:
+        return "foundry-local"
+    if (
+        ".aitk\\models" in lowered
+        or "windows-ai-studio" in lowered
+        or "windows ai" in lowered
+        or "\\packages\\microsoftwindows.client.aix" in lowered
+        or "\\packages\\microsoftwindows.client.coreai" in lowered
+        or "\\packages\\windowsworkload." in lowered
+        or "\\microsoft\\office\\ai\\" in lowered
+        or "silica" in lowered
+    ):
+        return "windows-ai"
     if "openvino" in lowered:
         return "openvino"
     if ".ollama" in lowered:
@@ -649,9 +1656,14 @@ def open_url_for_path(model_path: str | None) -> str | None:
     return f"/open-path?path={quote(model_path)}"
 
 
-def collect_snapshot() -> dict[str, Any]:
+def collect_snapshot(
+    force_mcp_scan: bool = False,
+    force_benchmarks: bool = False,
+    selected_benchmark_models: list[str] | None = None,
+) -> dict[str, Any]:
     foundry_local = detect_foundry_local()
     models = discover_foundry_models() + discover_ollama_manifests() + discover_model_files()
+    acceleration = detect_acceleration(foundry_local)
     return {
         "scan_time": utc_now(),
         "device": {
@@ -661,8 +1673,16 @@ def collect_snapshot() -> dict[str, Any]:
             "machine": platform.machine(),
             "processor": platform.processor(),
         },
-        "acceleration": detect_acceleration(foundry_local),
+        "acceleration": acceleration,
         "foundry_local": foundry_local,
+        "benchmarks": run_model_benchmarks(
+            foundry_local=foundry_local,
+            acceleration=acceleration,
+            discovered_models=models,
+            selected_model_ids=selected_benchmark_models,
+            force=force_benchmarks,
+        ),
+        "mcp_security": scan_mcp_security(force=force_mcp_scan, foundry_local=foundry_local, acceleration=acceleration),
         "scan_sources": describe_scan_sources(),
         "processes": running_processes(),
         "models": sorted(models, key=lambda item: item.get("size_bytes", 0), reverse=True),
@@ -681,8 +1701,16 @@ def write_snapshot(snapshot: dict[str, Any]) -> Path:
     return target
 
 
-def collect_and_store() -> dict[str, Any]:
-    snapshot = collect_snapshot()
+def collect_and_store(
+    force_mcp_scan: bool = False,
+    force_benchmarks: bool = False,
+    selected_benchmark_models: list[str] | None = None,
+) -> dict[str, Any]:
+    snapshot = collect_snapshot(
+        force_mcp_scan=force_mcp_scan,
+        force_benchmarks=force_benchmarks,
+        selected_benchmark_models=selected_benchmark_models,
+    )
     snapshot_path = write_snapshot(snapshot)
     persist_snapshot(DB_PATH, snapshot, snapshot_path)
     return snapshot
@@ -705,6 +1733,8 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
     total_size = 0
     latest_processes = snapshots[0].get("processes", []) if snapshots else []
     latest_scan_sources = snapshots[0].get("scan_sources", []) if snapshots else []
+    latest_mcp_security = snapshots[0].get("mcp_security", {}) if snapshots else {}
+    latest_benchmarks = snapshots[0].get("benchmarks", {}) if snapshots else {}
     active_runtimes: dict[str, int] = {}
     storage_locations: dict[str, int] = {}
     preferred_backends: dict[str, int] = {}
@@ -764,6 +1794,8 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         "active_runtimes": dict(sorted(active_runtimes.items(), key=lambda item: item[1], reverse=True)),
         "storage_locations": dict(sorted(storage_locations.items(), key=lambda item: item[1], reverse=True)),
         "latest_scan_sources": latest_scan_sources,
+        "benchmarks": latest_benchmarks,
+        "mcp_security": latest_mcp_security,
         "preferred_backends": preferred_backends,
         "top_models": top_models,
         "c_drive_models": c_drive_models,

@@ -3,5 +3,7 @@ __pycache__/
 .venv/
 venv/
 
+data/*.json
 data/metrics.db
 data/devices/*.json
+uvicorn-start*.log
