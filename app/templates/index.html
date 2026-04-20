@@ -112,9 +112,20 @@
             transform: translateY(-1px);
             box-shadow: 0 14px 28px rgba(31, 111, 235, 0.18);
         }
+        .button.secondary {
+            border-color: rgba(88, 166, 255, 0.35);
+            background: linear-gradient(180deg, #1f6feb 0%, #1158c7 100%);
+            box-shadow: 0 10px 24px rgba(31, 111, 235, 0.22);
+        }
         .button:disabled {
             cursor: wait;
             opacity: 0.9;
+        }
+        .hero-actions {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
         }
         .button.loading {
             position: relative;
@@ -283,16 +294,16 @@
         }
         .chat-box {
             width: 100%;
-            min-height: 90px;
+            min-height: 120px;
             border-radius: 14px;
-            border: 1px solid #d0d7de;
-            background: #ffffff;
-            color: #1f2328;
+            border: 1px solid rgba(48, 54, 61, 0.96);
+            background: rgba(13, 17, 23, 0.98);
+            color: var(--text);
             margin-top: 12px;
             padding: 12px;
             font: inherit;
             box-sizing: border-box;
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+            box-shadow: inset 0 1px 0 rgba(240, 246, 252, 0.03);
         }
         .chat-actions {
             display: flex;
@@ -366,26 +377,6 @@
         .collapsible-body.collapsed {
             display: none;
         }
-        .benchmark-picker {
-            display: grid;
-            gap: 8px;
-            margin: 12px 0;
-            max-height: 240px;
-            overflow-y: auto;
-            padding-right: 4px;
-        }
-        .benchmark-option {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 8px 10px;
-            border-radius: 10px;
-            background: rgba(110, 118, 129, 0.08);
-            border: 1px solid rgba(48, 54, 61, 0.8);
-        }
-        .benchmark-option input {
-            accent-color: #2ea043;
-        }
         .risk-pill-high {
             color: #ffa198;
             border-color: rgba(255, 161, 152, 0.25);
@@ -401,6 +392,137 @@
             border-color: rgba(126, 231, 135, 0.25);
             background: rgba(46, 160, 67, 0.12);
         }
+        .monitor-dock {
+            position: fixed;
+            left: 18px;
+            bottom: 18px;
+            width: 340px;
+            z-index: 30;
+        }
+        .npu-monitor-card {
+            background: linear-gradient(180deg, rgba(22, 27, 34, 0.98), rgba(13, 17, 23, 0.98));
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            padding: 14px;
+            box-shadow: 0 18px 38px rgba(1, 4, 9, 0.36);
+            backdrop-filter: blur(16px);
+        }
+        .monitor-title {
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: var(--muted);
+        }
+        .counter-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .counter-tile {
+            padding: 12px 10px;
+            border-radius: 14px;
+            border: 1px solid rgba(48, 54, 61, 0.8);
+            background: rgba(110, 118, 129, 0.08);
+            min-width: 0;
+        }
+        .counter-tile.cpu {
+            border-color: rgba(88, 166, 255, 0.28);
+        }
+        .counter-tile.gpu {
+            border-color: rgba(63, 185, 80, 0.28);
+        }
+        .counter-tile.npu {
+            border-color: rgba(247, 129, 102, 0.28);
+        }
+        .counter-value {
+            font-size: 28px;
+            font-weight: 700;
+            margin: 4px 0;
+            font-variant-numeric: tabular-nums;
+        }
+        .counter-tile.cpu .counter-value {
+            color: #9ecbff;
+        }
+        .counter-tile.gpu .counter-value {
+            color: #7ee787;
+        }
+        .counter-tile.npu .counter-value {
+            color: #f78166;
+        }
+        .counter-name {
+            font-size: 11px;
+            color: var(--muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .monitor-footnote {
+            margin-top: 10px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+        .flyout-scrim {
+            position: fixed;
+            inset: 0;
+            background: rgba(1, 4, 9, 0.48);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.24s ease;
+            z-index: 70;
+        }
+        .flyout-scrim.open {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        .chat-flyout {
+            position: fixed;
+            top: 0;
+            right: 0;
+            width: min(420px, 92vw);
+            height: 100vh;
+            padding: 18px;
+            background: linear-gradient(180deg, rgba(13, 17, 23, 0.99), rgba(22, 27, 34, 0.99));
+            border-left: 1px solid var(--line);
+            box-shadow: -12px 0 30px rgba(1, 4, 9, 0.45);
+            transform: translateX(100%);
+            transition: transform 0.28s cubic-bezier(.4,0,.2,1);
+            z-index: 80;
+            display: flex;
+            flex-direction: column;
+        }
+        .chat-flyout.open {
+            transform: translateX(0);
+        }
+        .chat-flyout-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+        .chat-flyout-body {
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+        .chat-close {
+            background: transparent;
+            color: var(--muted);
+            border: 1px solid var(--line);
+            border-radius: 999px;
+            width: 34px;
+            height: 34px;
+            font-size: 18px;
+            cursor: pointer;
+        }
+        @media (max-width: 960px) {
+            .monitor-dock {
+                position: static;
+                width: auto;
+                margin: 0 0 20px;
+            }
+        }
     </style>
 </head>
 <body>
@@ -413,6 +535,7 @@
                 <th class="sortable" onclick="sortTable('{{ table_id }}', 2, 'text')">Format</th>
                 <th class="sortable" onclick="sortTable('{{ table_id }}', 3, 'number')">Size</th>
                 <th>Location</th>
+                <th>Used by</th>
                 <th>Path</th>
                 <th>Devices</th>
                 <th>Observations</th>
@@ -435,6 +558,7 @@
                     {{ model.location or "Unknown" }}
                     {% if model.on_usb %}<span class="pill">USB</span>{% endif %}
                 </td>
+                <td>{{ model.used_by_app or "Unknown" }}</td>
                 <td class="path">{{ model.path }}</td>
                 <td>{{ model.device_count }}</td>
                 <td>{{ model.observations }}</td>
@@ -450,7 +574,10 @@
                 <h1>AI Runs Local: Model Inventory Agent</h1>
                 <div class="muted">Dashboard for model discovery and local acceleration visibility across your devices.</div>
             </div>
-            <button class="button" id="scan-button" onclick="scanNow()">Run fresh scan</button>
+            <div class="hero-actions">
+                <button class="button secondary" type="button" onclick="openChatFlyout()">Open chat sidebar</button>
+                <button class="button" id="scan-button" onclick="scanNow()">Run fresh scan</button>
+            </div>
         </div>
 
         <div class="grid">
@@ -654,101 +781,6 @@
             </div>
         </div>
 
-        <div class="card section" id="benchmark-anchor">
-            <h2>Local model benchmark</h2>
-            <div class="muted">Run a quick benchmark across your runnable local models on <strong>C:\</strong> to compare latency and throughput.</div>
-            <div class="muted">Models on USB-connected drives are shown in inventory, but they are <strong>not benchmarked here</strong>.</div>
-            {% if summary.benchmarks and summary.benchmarks.candidate_models %}
-                <div class="benchmark-picker">
-                    {% for model in summary.benchmarks.candidate_models %}
-                        <label class="benchmark-option">
-                            <input
-                                type="checkbox"
-                                name="benchmark-model"
-                                value="{{ model.id }}"
-                            />
-                            <span>{{ model.label }}</span>
-                            {% if model.runtime %}<span class="pill">{{ model.runtime }}</span>{% endif %}
-                            <span class="pill">{{ model.backend }}</span>
-                            {% if not model.benchmarkable %}<span class="pill">inventory only</span>{% endif %}
-                            {% if model.location %}<span class="mini-label">{{ model.location }}</span>{% endif %}
-                        </label>
-                    {% endfor %}
-                </div>
-            {% endif %}
-            <div class="chat-actions">
-                <button class="button" type="button" id="benchmark-search-button" onclick="searchBenchmarkModels()">Search for models</button>
-                <button class="button" id="benchmark-button" onclick="runBenchmarks()">Run benchmark</button>
-                <button class="button" type="button" id="benchmark-reset-button" onclick="resetBenchmarks()">Reset</button>
-                <span id="benchmark-status" class="muted">
-                    {% if summary.benchmarks %}
-                        {{ summary.benchmarks.status_message }}
-                    {% else %}
-                        Run benchmark to measure local model performance.
-                    {% endif %}
-                </span>
-            </div>
-
-            {% if summary.benchmarks and summary.benchmarks.results %}
-                <div class="bubble-row">
-                    {% if summary.benchmarks.fastest_model %}
-                        <span class="pill">Fastest: {{ summary.benchmarks.fastest_model }}</span>
-                    {% endif %}
-                    {% if summary.benchmarks.best_tokens_per_second %}
-                        <span class="pill">Best throughput: {{ summary.benchmarks.best_tokens_per_second }} tok/s</span>
-                    {% endif %}
-                    {% if summary.benchmarks.best_efficiency_model %}
-                        <span class="pill">Best efficiency: {{ summary.benchmarks.best_efficiency_model }}</span>
-                    {% endif %}
-                    {% if summary.benchmarks.last_run %}
-                        <span class="pill">Last run recorded</span>
-                    {% endif %}
-                </div>
-                <div class="muted">Power metrics are estimated from backend type so you can compare CPU, GPU, and NPU efficiency consistently on this PC.</div>
-                <table id="benchmark-table">
-                    <thead>
-                        <tr>
-                            <th class="sortable" onclick="sortTable('benchmark-table', 0, 'text')">Model</th>
-                            <th class="sortable" onclick="sortTable('benchmark-table', 1, 'text')">Backend</th>
-                            <th class="sortable" onclick="sortTable('benchmark-table', 2, 'number')">Latency</th>
-                            <th class="sortable" onclick="sortTable('benchmark-table', 3, 'number')">Tokens/sec</th>
-                            <th class="sortable" onclick="sortTable('benchmark-table', 4, 'number')">Est. watts</th>
-                            <th class="sortable" onclick="sortTable('benchmark-table', 5, 'number')">Tok/s/W</th>
-                            <th>Status</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for result in summary.benchmarks.results %}
-                        <tr>
-                            <td data-sort-value="{{ result.model|lower }}">{{ result.model }}</td>
-                            <td data-sort-value="{{ result.backend|lower }}">{{ result.backend }}</td>
-                            <td data-sort-value="{{ result.latency_ms or 0 }}">{{ result.latency_ms if result.latency_ms is not none else "-" }}{% if result.latency_ms is not none %} ms{% endif %}</td>
-                            <td data-sort-value="{{ result.tokens_per_second or 0 }}">{{ result.tokens_per_second if result.tokens_per_second is not none else "-" }}</td>
-                            <td data-sort-value="{{ result.estimated_power_watts or 0 }}">{{ result.estimated_power_watts if result.estimated_power_watts is not none else "-" }}</td>
-                            <td data-sort-value="{{ result.tokens_per_watt or 0 }}">{{ result.tokens_per_watt if result.tokens_per_watt is not none else "-" }}</td>
-                            <td>{{ result.status }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            {% else %}
-                <div class="muted" id="benchmark-empty">No benchmark results yet.</div>
-            {% endif %}
-        </div>
-
-        <div class="card section">
-            <h2>Local Chat Agent</h2>
-            <div class="muted">Ask questions about the collected inventory, paths, USB models, runtimes, and NPU usage.</div>
-            <div class="muted">Try: "How many Foundry Local models are installed?", "Which model benchmarked fastest?", or "Do I have any risky MCP servers?"</div>
-            <textarea id="chat-question" class="chat-box" placeholder="Example: Which models are on the USB drive, and which one is the largest?"></textarea>
-            <div class="chat-actions">
-                <button class="button" id="chat-send" onclick="askInventoryQuestion()">Ask</button>
-                <button class="button" type="button" onclick="resetChat()">Reset</button>
-                <span id="chat-status" class="muted">Uses your local Foundry/NPU path when available.</span>
-            </div>
-            <div id="chat-answer" class="chat-answer muted">Your answer will appear here.</div>
-        </div>
-
         <div class="card section" id="discovered-models-anchor">
             <button class="card-header-button" type="button" aria-expanded="false" onclick="toggleSection('discovered-models-body', this)">
                 <h2>Discovered models</h2>
@@ -835,8 +867,8 @@
                             <td>{{ row.model_name }}</td>
                             <td>{{ row.runtime }}</td>
                             <td>{{ row.observations }}</td>
-                            <td>{{ row.first_seen }}</td>
-                            <td>{{ row.last_seen }}</td>
+                            <td>{{ (row.first_seen or '')[:10] }}</td>
+                            <td>{{ (row.last_seen or '')[:10] }}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -847,6 +879,27 @@
             </div>
         </div>
     </div>
+
+    <div id="chat-flyout-scrim" class="flyout-scrim" onclick="closeChatFlyout()"></div>
+    <aside id="chat-flyout" class="chat-flyout" aria-hidden="true">
+        <div class="chat-flyout-header">
+            <div>
+                <h2 style="margin:0;">Chat sidebar</h2>
+                <div class="muted">Ask about inventory, Foundry, MCP findings, and NPU usage.</div>
+            </div>
+            <button class="chat-close" type="button" onclick="closeChatFlyout()" aria-label="Close chat">×</button>
+        </div>
+        <div class="chat-flyout-body">
+            <div class="muted">Try: "How many Foundry Local models are installed?" or "Do I have any risky MCP servers?"</div>
+            <textarea id="chat-question" class="chat-box" placeholder="Example: Which models are on the USB drive, and which one is the largest?"></textarea>
+            <div class="chat-actions">
+                <button class="button" id="chat-send" onclick="askInventoryQuestion()">Ask</button>
+                <button class="button" type="button" onclick="resetChat()">Reset</button>
+                <span id="chat-status" class="muted">Uses your local Foundry/NPU path when available.</span>
+            </div>
+            <div id="chat-answer" class="chat-answer muted">Your answer will appear here.</div>
+        </div>
+    </aside>
 
     <script>
         async function openModelPath(event, url) {
@@ -929,6 +982,30 @@
             document.getElementById("discovered-models-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }
 
+        function setChatFlyoutOpen(isOpen) {
+            const panel = document.getElementById("chat-flyout");
+            const scrim = document.getElementById("chat-flyout-scrim");
+            panel?.classList.toggle("open", isOpen);
+            scrim?.classList.toggle("open", isOpen);
+            panel?.setAttribute("aria-hidden", isOpen ? "false" : "true");
+            if (isOpen) {
+                document.getElementById("chat-question")?.focus();
+            }
+        }
+
+        function openChatFlyout() {
+            setChatFlyoutOpen(true);
+        }
+
+        function closeChatFlyout() {
+            setChatFlyoutOpen(false);
+        }
+
+        function toggleChatFlyout() {
+            const panel = document.getElementById("chat-flyout");
+            setChatFlyoutOpen(!panel?.classList.contains("open"));
+        }
+
         async function askInventoryQuestion() {
             const input = document.getElementById("chat-question");
             const status = document.getElementById("chat-status");
@@ -981,6 +1058,15 @@
             answer.classList.add("muted");
         }
 
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+                closeChatFlyout();
+            }
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                askInventoryQuestion();
+            }
+        });
+
         async function scanNow() {
             const button = document.getElementById("scan-button");
             const originalText = button.textContent;
@@ -996,49 +1082,6 @@
                     return;
                 }
                 button.textContent = "Scan failed";
-            } finally {
-                setTimeout(() => {
-                    button.disabled = false;
-                    button.classList.remove("loading");
-                    button.textContent = originalText;
-                }, 1200);
-            }
-        }
-
-        async function runBenchmarks() {
-            const button = document.getElementById("benchmark-button");
-            const status = document.getElementById("benchmark-status");
-            const originalText = button.textContent;
-            const selectedModels = Array.from(document.querySelectorAll('input[name="benchmark-model"]:checked'))
-                .map((item) => item.value);
-
-            if (!selectedModels.length) {
-                status.textContent = "Select at least one model to benchmark.";
-                return;
-            }
-
-            button.disabled = true;
-            button.classList.add("loading");
-            button.textContent = "Benchmarking...";
-            status.textContent = `Running local benchmark across ${selectedModels.length} selected model(s)...`;
-
-            try {
-                const response = await fetch("/api/benchmark", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ selected_models: selectedModels }),
-                });
-                if (response.ok) {
-                    button.textContent = "Benchmark complete";
-                    status.textContent = "Benchmark complete. Refreshing results...";
-                    window.location.reload();
-                    return;
-                }
-                status.textContent = "Benchmark failed.";
-                button.textContent = "Benchmark failed";
-            } catch (error) {
-                status.textContent = error?.message || "Benchmark failed.";
-                button.textContent = "Benchmark failed";
             } finally {
                 setTimeout(() => {
                     button.disabled = false;
@@ -1079,65 +1122,6 @@
             }
         }
 
-        async function searchBenchmarkModels() {
-            const button = document.getElementById("benchmark-search-button");
-            const status = document.getElementById("benchmark-status");
-            const originalText = button.textContent;
-            button.disabled = true;
-            button.classList.add("loading");
-            button.textContent = "Searching...";
-            status.textContent = "Searching C: drive models for benchmark selection...";
-
-            try {
-                const response = await fetch("/api/scan", { method: "POST" });
-                if (response.ok) {
-                    status.textContent = "Model search complete. Refreshing...";
-                    window.location.reload();
-                    return;
-                }
-                status.textContent = "Model search failed.";
-                button.textContent = "Search failed";
-            } catch (error) {
-                status.textContent = error?.message || "Model search failed.";
-                button.textContent = "Search failed";
-            } finally {
-                setTimeout(() => {
-                    button.disabled = false;
-                    button.classList.remove("loading");
-                    button.textContent = originalText;
-                }, 1200);
-            }
-        }
-
-        async function resetBenchmarks() {
-            const button = document.getElementById("benchmark-reset-button");
-            const status = document.getElementById("benchmark-status");
-            const originalText = button.textContent;
-            button.disabled = true;
-            button.classList.add("loading");
-            button.textContent = "Resetting...";
-            status.textContent = "Resetting benchmark results...";
-
-            try {
-                const response = await fetch("/api/benchmark/reset", { method: "POST" });
-                if (response.ok) {
-                    status.textContent = "Benchmark results reset. Refreshing...";
-                    window.location.reload();
-                    return;
-                }
-                status.textContent = "Benchmark reset failed.";
-                button.textContent = "Reset failed";
-            } catch (error) {
-                status.textContent = error?.message || "Benchmark reset failed.";
-                button.textContent = "Reset failed";
-            } finally {
-                setTimeout(() => {
-                    button.disabled = false;
-                    button.classList.remove("loading");
-                    button.textContent = originalText;
-                }, 1200);
-            }
-        }
     </script>
 </body>
 </html>

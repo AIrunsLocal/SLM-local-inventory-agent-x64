@@ -13,9 +13,11 @@ from .collector import (
     DB_PATH,
     ROOT_DIR,
     collect_and_store,
+    detect_acceleration,
+    detect_foundry_local,
     ensure_data_dirs,
+    get_live_npu_monitor,
     load_all_snapshots,
-    reset_model_benchmarks,
     summarize_snapshots,
     write_snapshot,
 )
@@ -60,36 +62,24 @@ def api_summary() -> dict[str, Any]:
     }
 
 
+@app.get("/api/npu-monitor")
+def api_npu_monitor() -> dict[str, Any]:
+    snapshots = load_all_snapshots()
+    latest = snapshots[0] if snapshots else {}
+    foundry_local = latest.get("foundry_local") if isinstance(latest, dict) else None
+    if not isinstance(foundry_local, dict):
+        foundry_local = detect_foundry_local()
+
+    acceleration = latest.get("acceleration") if isinstance(latest, dict) else None
+    if not isinstance(acceleration, dict):
+        acceleration = detect_acceleration(foundry_local)
+
+    return get_live_npu_monitor(foundry_local=foundry_local, acceleration=acceleration)
+
+
 @app.post("/api/scan")
 def api_scan() -> dict[str, Any]:
     snapshot = collect_and_store(force_mcp_scan=True)
-    snapshots = load_all_snapshots()
-    return {
-        "snapshot": snapshot,
-        "summary": summarize_snapshots(snapshots),
-        "history": historical_metrics(DB_PATH),
-    }
-
-
-@app.post("/api/benchmark")
-def api_benchmark(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    payload = payload or {}
-    selected_models = payload.get("selected_models") or payload.get("models") or []
-    if not isinstance(selected_models, list):
-        selected_models = []
-    snapshot = collect_and_store(force_benchmarks=True, selected_benchmark_models=selected_models)
-    snapshots = load_all_snapshots()
-    return {
-        "snapshot": snapshot,
-        "summary": summarize_snapshots(snapshots),
-        "history": historical_metrics(DB_PATH),
-    }
-
-
-@app.post("/api/benchmark/reset")
-def api_benchmark_reset() -> dict[str, Any]:
-    reset_model_benchmarks()
-    snapshot = collect_and_store()
     snapshots = load_all_snapshots()
     return {
         "snapshot": snapshot,

@@ -61,11 +61,61 @@ def format_size_gb(size_bytes: int | None) -> str:
     return f"{(int(size_bytes or 0) / (1024**3)):.2f} GB"
 
 
+def normalize_model_key(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def infer_usage_summary(latest: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+    foundry = latest.get("foundry_local", {}) if isinstance(latest.get("foundry_local"), dict) else {}
+    top_models = list(summary.get("top_models", []))
+
+    recent_requests = {
+        normalize_model_key(name): int(count or 0)
+        for name, count in (foundry.get("recent_requests", {}) or {}).items()
+    }
+
+    active_models: list[dict[str, Any]] = []
+    inactive_models: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+
+    for model in top_models:
+        name = str(model.get("name") or "").strip()
+        if not name:
+            continue
+        dedupe_key = normalize_model_key(name.split(":", 1)[0])
+        if dedupe_key in seen_labels:
+            continue
+        seen_labels.add(dedupe_key)
+        key = normalize_model_key(name)
+        request_count = int(recent_requests.get(key, 0) or 0)
+        model_summary = {
+            "name": name,
+            "label": name.split(":", 1)[0],
+            "runtime": model.get("runtime"),
+            "location": model.get("location"),
+            "request_count": request_count,
+            "last_seen": model.get("last_seen"),
+            "size_bytes": int(model.get("size_bytes", 0) or 0),
+        }
+        if request_count > 0:
+            active_models.append(model_summary)
+        else:
+            inactive_models.append(model_summary)
+
+    active_models.sort(key=lambda item: (item["request_count"], item["size_bytes"]), reverse=True)
+    inactive_models.sort(key=lambda item: item["size_bytes"], reverse=True)
+    return {
+        "active_models": active_models,
+        "inactive_models": inactive_models,
+        "recent_request_total": sum(recent_requests.values()),
+    }
+
+
 def direct_inventory_answer(question: str, latest: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any] | None:
     lowered = question.lower()
     foundry = latest.get("foundry_local", {})
+    windows_runtime = latest.get("windows_ai_runtime", {})
     mcp = latest.get("mcp_security", {})
-    benchmarks = latest.get("benchmarks", {})
 
     if "foundry" in lowered and "how many" in lowered and "model" in lowered:
         catalog_count = int(foundry.get("catalog_model_count", 0) or 0)
@@ -87,6 +137,27 @@ def direct_inventory_answer(question: str, latest: dict[str, Any], summary: dict
             answer = "Foundry Local models are installed under these local cache paths:\n- " + "\n- ".join(cache_roots)
         else:
             answer = "I couldn't find a Foundry Local cache path in the current scan."
+        return {
+            "answer": answer,
+            "model": None,
+            "backend": str(latest.get("acceleration", {}).get("preferred_backend", "CPU")).upper(),
+            "mode": "direct",
+        }
+
+    if "phi silica" in lowered or "phi-silica" in lowered or "phisilica" in lowered:
+        runtime_models = [str(item) for item in windows_runtime.get("models", []) if str(item).strip()]
+        endpoint = str(windows_runtime.get("service_endpoint") or "").strip()
+        if any("phi-silica" in item.lower() or "phisilica" in item.lower() for item in runtime_models):
+            answer = (
+                "Phi Silica is available through the **Windows Copilot Runtime / AI Toolkit Inference Agent** "
+                + (f"at **{endpoint}**. " if endpoint else ". ")
+                + "It is now treated as a **Windows AI** installed model in this inventory."
+            )
+        else:
+            answer = (
+                "I could not confirm a provisioned Phi Silica runtime model in the current scan. "
+                + str(windows_runtime.get("status_message") or "")
+            ).strip()
         return {
             "answer": answer,
             "model": None,
@@ -135,43 +206,47 @@ def direct_inventory_answer(question: str, latest: dict[str, Any], summary: dict
             "mode": "direct",
         }
 
-    if "benchmark" in lowered or ("fastest" in lowered and "model" in lowered):
-        results = benchmarks.get("results", []) if isinstance(benchmarks, dict) else []
-        if results:
-            successful = [item for item in results if item.get("status") == "ok"]
-            fastest = min(successful, key=lambda item: float(item.get("latency_ms", 0) or 0), default=None)
-            if fastest:
+    if any(
+        phrase in lowered
+        for phrase in (
+            "unused",
+            "not used",
+            "rarely used",
+            "very often",
+            "used at all",
+            "least used",
+            "infrequent",
+        )
+    ):
+        usage = infer_usage_summary(latest, summary)
+        active = usage.get("active_models", [])
+        inactive = usage.get("inactive_models", [])
+
+        if active or inactive:
+            active_bits: list[str] = []
+            if active:
+                for item in active[:3]:
+                    label = display_name = str(item.get("label") or item.get("name"))
+                    request_count = int(item.get("request_count", 0) or 0)
+                    if request_count > 0:
+                        active_bits.append(f"**{display_name}** ({request_count} recent local requests)")
+
+            inactive_bits = [f"**{str(item.get('label') or item.get('name'))}**" for item in inactive[:6]]
+            if inactive_bits:
                 answer = (
-                    f"The latest local benchmark ran on **{len(successful)} C: drive model(s)**. "
-                    f"The fastest result was **{fastest.get('model')}** on **{fastest.get('backend')}**, "
-                    f"with about **{fastest.get('latency_ms')} ms** latency and "
-                    f"**{fastest.get('tokens_per_second')} tokens/sec**. "
-                    f"The most power-efficient result was **{benchmarks.get('best_efficiency_model') or fastest.get('model')}**. "
-                    "USB-hosted models are not included in this benchmark."
+                    "Based on the local activity I can see, the models that look **unused or only lightly used** right now are "
+                    + ", ".join(inactive_bits)
+                    + ". "
+                )
+                if active_bits:
+                    answer += "The ones with clear recent activity are " + ", ".join(active_bits) + ". "
+                answer += (
+                    "This is inferred from recent local request activity, so it reflects **recent usage**, not a full lifetime usage audit."
                 )
             else:
-                answer = str(benchmarks.get("status_message") or "The benchmark did not complete successfully.")
+                answer = "Every model I can currently see has at least some recent local request activity."
         else:
-            answer = str(benchmarks.get("status_message") or "No benchmark has been run yet from the dashboard.")
-        return {
-            "answer": answer,
-            "model": None,
-            "backend": str(latest.get("acceleration", {}).get("preferred_backend", "CPU")).upper(),
-            "mode": "direct",
-        }
-
-    if any(token in lowered for token in ("power", "watt", "efficient", "efficiency")):
-        results = benchmarks.get("results", []) if isinstance(benchmarks, dict) else []
-        successful = [item for item in results if item.get("status") == "ok"]
-        efficient = max(successful, key=lambda item: float(item.get("tokens_per_watt", 0) or 0), default=None)
-        if efficient:
-            answer = (
-                f"The most power-efficient benchmarked model is **{efficient.get('model')}** on **{efficient.get('backend')}**, "
-                f"at about **{efficient.get('estimated_power_watts')} W** and **{efficient.get('tokens_per_watt')} tokens/sec/W**. "
-                "These power figures are estimated so you can compare CPU, GPU, and NPU runs consistently."
-            )
-        else:
-            answer = "No power-efficiency benchmark has been recorded yet. Run the benchmark first."
+            answer = "I don’t have enough recent local request history yet to infer which models are rarely used."
         return {
             "answer": answer,
             "model": None,
@@ -260,17 +335,6 @@ def build_inventory_context(
                 + f"risk={finding.get('risk')} issue={finding.get('issue')}"
             )
 
-    benchmarks = latest.get("benchmarks", {})
-    if benchmarks:
-        lines.extend(
-            [
-                f"- benchmark status: {benchmarks.get('status_message', '')}",
-                f"- fastest benchmarked model: {benchmarks.get('fastest_model') or 'not available'}",
-                f"- best benchmark throughput: {benchmarks.get('best_tokens_per_second') or 0} tokens/sec",
-                f"- best benchmark efficiency: {benchmarks.get('best_efficiency_model') or 'not available'}",
-            ]
-        )
-
     scan_sources = latest.get("scan_sources", [])
     if scan_sources:
         lines.append("- scan roots:")
@@ -311,11 +375,6 @@ def fallback_answer(question: str, latest: dict[str, Any], summary: dict[str, An
     if mcp:
         lines.append(
             f"- MCP security: {mcp.get('findings_total', 0)} findings across {mcp.get('configs_scanned', 0)} scanned config(s)"
-        )
-    benchmarks = latest.get("benchmarks", {})
-    if benchmarks and benchmarks.get("results"):
-        lines.append(
-            f"- local benchmarks: {len(benchmarks.get('results', []))} result(s); fastest model {benchmarks.get('fastest_model') or 'unknown'}"
         )
     for model in relevant_models(question, summary, limit=8):
         lines.append(f"- {model.get('name')} at {model.get('path')}")

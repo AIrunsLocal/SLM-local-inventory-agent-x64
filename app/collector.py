@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import csv
 import json
 import os
 import platform
 import re
 import socket
 import subprocess
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from time import perf_counter
+from threading import Event, Lock, Thread
+from time import perf_counter, sleep
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -25,6 +27,17 @@ SNAPSHOT_DIR = DATA_DIR / "devices"
 DB_PATH = DATA_DIR / "metrics.db"
 MCP_CACHE_PATH = DATA_DIR / "mcp_security_cache.json"
 BENCHMARK_CACHE_PATH = DATA_DIR / "model_benchmarks_cache.json"
+BENCHMARK_CONTROL_PATH = DATA_DIR / "benchmark_control.json"
+NPU_HISTORY = deque([0.0] * 20, maxlen=20)
+CPU_HISTORY = deque([0.0] * 20, maxlen=20)
+GPU_HISTORY = deque([0.0] * 20, maxlen=20)
+_NPU_DESCRIPTOR_CACHE: dict[str, Any] = {}
+_NPU_DESCRIPTOR_REFRESH_AT = 0.0
+BENCHMARK_CANCEL_EVENT = Event()
+_BENCHMARK_STATE_LOCK = Lock()
+_BENCHMARK_RUN_TOKEN = 0
+_BENCHMARK_IS_RUNNING = False
+_BENCHMARK_RESET_BLOCK_UNTIL = 0.0
 
 MODEL_EXTENSIONS = {".gguf", ".onnx", ".safetensors", ".bin", ".pt", ".pth"}
 SKIP_DIRS = {
@@ -43,6 +56,21 @@ SKIP_DIRS = {
 
 def ensure_data_dirs() -> None:
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _read_benchmark_control() -> dict[str, Any]:
+    control = load_json(BENCHMARK_CONTROL_PATH) if BENCHMARK_CONTROL_PATH.exists() else {}
+    if not isinstance(control, dict):
+        control = {}
+    return {
+        "run_token": int(control.get("run_token", 0) or 0),
+        "status": str(control.get("status", "idle") or "idle"),
+        "block_until": float(control.get("block_until", 0.0) or 0.0),
+    }
+
+
+def _write_benchmark_control(control: dict[str, Any]) -> None:
+    BENCHMARK_CONTROL_PATH.write_text(json.dumps(control, indent=2), encoding="utf-8")
 
 
 def utc_now() -> str:
@@ -68,6 +96,26 @@ def powershell_json(command: str) -> list[str]:
 
     lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
     return lines
+
+
+def powershell_json_object(command: str, timeout: int = 20) -> dict[str, Any]:
+    try:
+        completed = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                command,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return {}
+
+    return parse_json_object_from_text(completed.stdout or "")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -209,29 +257,136 @@ def estimated_backend_power_watts(backend: str | None) -> float:
     return 18.0
 
 
-def reset_model_benchmarks() -> dict[str, Any]:
-    if BENCHMARK_CACHE_PATH.exists():
-        try:
-            BENCHMARK_CACHE_PATH.unlink()
-        except OSError:
-            pass
-
+def benchmark_ready_state(
+    candidate_models: list[dict[str, Any]] | None = None,
+    analysis_backend: str | None = None,
+    status_message: str | None = None,
+) -> dict[str, Any]:
     return {
         "available": True,
         "status": "not_run",
-        "status_message": "Benchmark results were reset. Select one or more C: drive models, then run benchmark.",
+        "status_message": status_message
+        or "Benchmark results were reset. Select one or more C: drive models, then run benchmark.",
         "last_run": None,
         "results": [],
-        "analysis_backend": "CPU",
+        "analysis_backend": str(analysis_backend or "CPU").upper(),
         "fastest_model": None,
         "best_tokens_per_second": None,
-        "candidate_models": [],
+        "candidate_models": candidate_models or [],
         "selected_models": [],
         "best_efficiency_model": None,
     }
 
 
-def fetch_json(url: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def _begin_benchmark_run() -> int:
+    global _BENCHMARK_RUN_TOKEN, _BENCHMARK_IS_RUNNING
+    with _BENCHMARK_STATE_LOCK:
+        control = _read_benchmark_control()
+        _BENCHMARK_RUN_TOKEN = int(control.get("run_token", 0) or 0) + 1
+        _BENCHMARK_IS_RUNNING = True
+        BENCHMARK_CANCEL_EVENT.clear()
+        _write_benchmark_control(
+            {
+                "run_token": _BENCHMARK_RUN_TOKEN,
+                "status": "running",
+                "block_until": float(control.get("block_until", 0.0) or 0.0),
+            }
+        )
+        return _BENCHMARK_RUN_TOKEN
+
+
+def _cancel_benchmark_run() -> int:
+    global _BENCHMARK_RUN_TOKEN, _BENCHMARK_IS_RUNNING, _BENCHMARK_RESET_BLOCK_UNTIL
+    with _BENCHMARK_STATE_LOCK:
+        control = _read_benchmark_control()
+        _BENCHMARK_RUN_TOKEN = int(control.get("run_token", 0) or 0) + 1
+        _BENCHMARK_IS_RUNNING = False
+        _BENCHMARK_RESET_BLOCK_UNTIL = perf_counter() + 2.5
+        BENCHMARK_CANCEL_EVENT.set()
+        _write_benchmark_control(
+            {
+                "run_token": _BENCHMARK_RUN_TOKEN,
+                "status": "cancelled",
+                "block_until": _BENCHMARK_RESET_BLOCK_UNTIL,
+            }
+        )
+        return _BENCHMARK_RUN_TOKEN
+
+
+def _finish_benchmark_run(run_token: int) -> None:
+    global _BENCHMARK_IS_RUNNING
+    with _BENCHMARK_STATE_LOCK:
+        if run_token == _BENCHMARK_RUN_TOKEN:
+            _BENCHMARK_IS_RUNNING = False
+            control = _read_benchmark_control()
+            if int(control.get("run_token", 0) or 0) == run_token and str(control.get("status")) == "running":
+                _write_benchmark_control(
+                    {
+                        "run_token": run_token,
+                        "status": "idle",
+                        "block_until": float(control.get("block_until", 0.0) or 0.0),
+                    }
+                )
+
+
+def _benchmark_run_is_current(run_token: int) -> bool:
+    with _BENCHMARK_STATE_LOCK:
+        control = _read_benchmark_control()
+        return (
+            run_token == _BENCHMARK_RUN_TOKEN
+            and int(control.get("run_token", 0) or 0) == run_token
+            and str(control.get("status", "")) == "running"
+            and not BENCHMARK_CANCEL_EVENT.is_set()
+        )
+
+
+def _benchmark_start_allowed() -> bool:
+    with _BENCHMARK_STATE_LOCK:
+        control = _read_benchmark_control()
+        return perf_counter() >= max(_BENCHMARK_RESET_BLOCK_UNTIL, float(control.get("block_until", 0.0) or 0.0))
+
+
+def _load_benchmark_cache_state() -> dict[str, Any]:
+    if BENCHMARK_CACHE_PATH.exists():
+        return load_json(BENCHMARK_CACHE_PATH)
+    return {}
+
+
+def _write_benchmark_cache_state(result: dict[str, Any], run_token: int | None = None) -> bool:
+    with _BENCHMARK_STATE_LOCK:
+        control = _read_benchmark_control()
+        if run_token is not None and (
+            run_token != _BENCHMARK_RUN_TOKEN
+            or int(control.get("run_token", 0) or 0) != run_token
+            or str(control.get("status", "")) != "running"
+            or BENCHMARK_CANCEL_EVENT.is_set()
+        ):
+            return False
+        BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return True
+
+
+def reset_model_benchmarks(
+    candidate_models: list[dict[str, Any]] | None = None,
+    analysis_backend: str | None = None,
+    cancelled: bool = True,
+) -> dict[str, Any]:
+    _cancel_benchmark_run()
+    cached = _load_benchmark_cache_state()
+    result = benchmark_ready_state(
+        candidate_models=candidate_models if candidate_models is not None else cached.get("candidate_models", []),
+        analysis_backend=analysis_backend or cached.get("analysis_backend") or "CPU",
+        status_message=(
+            "Benchmark stopped and reset. Ready to run again."
+            if cancelled
+            else "Benchmark results were reset. Ready to run again."
+        ),
+    )
+    _write_benchmark_cache_state(result)
+    return result
+
+
+def fetch_json(url: str, payload: dict[str, Any] | None = None, timeout: float = 10) -> dict[str, Any]:
     data = None
     headers = {"Accept": "application/json"}
     if payload is not None:
@@ -239,8 +394,32 @@ def fetch_json(url: str, payload: dict[str, Any] | None = None) -> dict[str, Any
         headers["Content-Type"] = "application/json"
 
     request = Request(url, data=data, headers=headers, method="POST" if data else "GET")
-    with urlopen(request, timeout=30) as response:
+    with urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def fetch_json_from_candidates(
+    urls: list[str],
+    payload: dict[str, Any] | None = None,
+    timeout: float = 10,
+) -> tuple[dict[str, Any], str]:
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            return fetch_json(url, payload, timeout=timeout), url
+        except (
+            HTTPError,
+            URLError,
+            TimeoutError,
+            OSError,
+            json.JSONDecodeError,
+            ValueError,
+        ) as exc:
+            last_error = exc
+
+    if last_error is not None:
+        raise last_error
+    raise ValueError("No candidate URLs were provided.")
 
 
 def choose_npu_mcp_model(foundry_local: dict[str, Any] | None) -> tuple[str | None, str | None, str]:
@@ -249,7 +428,7 @@ def choose_npu_mcp_model(foundry_local: dict[str, Any] | None) -> tuple[str | No
         return None, None, "No local Foundry endpoint is available for NPU scanning."
 
     try:
-        payload = fetch_json(f"{endpoint.rstrip('/')}/v1/models")
+        payload = fetch_json(f"{endpoint.rstrip('/')}/v1/models", timeout=5)
     except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
         return endpoint, None, f"The local Foundry endpoint could not be reached for NPU scanning: {exc}"
 
@@ -306,13 +485,20 @@ def choose_benchmark_models(
 
 def backend_for_model(model_id: str, preferred_backend: str) -> str:
     lowered = str(model_id).lower()
+    preferred = str(preferred_backend or "CPU").upper()
+    if preferred.startswith("NPU"):
+        preferred = "NPU"
+    elif preferred.startswith("GPU"):
+        preferred = "GPU"
+    else:
+        preferred = "CPU"
     if "cpu" in lowered:
         return "CPU"
     if "npu" in lowered:
         return "NPU"
     if any(token in lowered for token in ("gpu", "cuda", "directml", "dml")):
         return "GPU"
-    return preferred_backend
+    return preferred
 
 
 def benchmark_candidate_models(
@@ -399,23 +585,94 @@ def benchmark_candidate_models(
     return candidates
 
 
+def collect_benchmark_sources(
+    foundry_local: dict[str, Any] | None,
+    windows_ai_runtime: dict[str, Any] | None,
+) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    source_map: dict[str, dict[str, Any]] = {}
+    endpoint_models: list[str] = []
+
+    foundry_endpoint = str((foundry_local or {}).get("service_endpoint") or "").strip()
+    if foundry_endpoint:
+        try:
+            payload = fetch_json(f"{foundry_endpoint.rstrip('/')}/v1/models", timeout=5)
+            for item in payload.get("data", []):
+                model_id = str(item.get("id") or "").strip()
+                if not model_id:
+                    continue
+                if model_id not in source_map:
+                    endpoint_models.append(model_id)
+                source_map[model_id] = {
+                    "endpoint": foundry_endpoint,
+                    "runtime": "foundry-local",
+                    "location": "Foundry Local endpoint",
+                }
+        except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    windows_endpoint = str((windows_ai_runtime or {}).get("service_endpoint") or "").strip()
+    for model_id in [str(item) for item in (windows_ai_runtime or {}).get("models", []) if str(item).strip()]:
+        if model_id not in source_map:
+            endpoint_models.append(model_id)
+            source_map[model_id] = {
+                "endpoint": windows_endpoint,
+                "runtime": "windows-ai",
+                "location": "Windows Copilot Runtime (AI Toolkit)",
+            }
+
+    return endpoint_models, source_map
+
+
+def benchmark_failure_message(candidate: dict[str, Any], exc: Exception | None = None) -> str:
+    runtime = str(candidate.get("benchmark_runtime") or candidate.get("runtime") or "").strip().lower()
+    label = str(
+        candidate.get("label")
+        or display_model_name(candidate.get("benchmark_model_id") or candidate.get("id") or "Local model")
+    ).strip()
+    error_text = str(exc).strip() if exc else ""
+
+    if runtime == "windows-ai":
+        return (
+            f"{label} is installed on this PC, but its local Windows AI Toolkit runtime is not currently awake or listening for requests. "
+            "That means the model is present, but the dashboard cannot reach the local endpoint for a live benchmark yet. "
+            "Open Phi Silica once in the VS Code AI Toolkit playground to wake the runtime, then rerun the benchmark."
+        )
+
+    return error_text or f"{label} could not be reached for benchmarking."
+
+
+def benchmark_prompt_for_candidate(candidate: dict[str, Any], benchmark_model_id: str) -> tuple[str, int]:
+    backend_label = str(candidate.get("backend") or "").upper()
+    lowered = str(benchmark_model_id or "").lower()
+    if backend_label == "NPU" or "npu" in lowered or "phi-silica" in lowered:
+        return (
+            "In five short bullet points, explain why local NPU AI on a Copilot+ PC is useful for private, fast on-device experiences.",
+            56,
+        )
+    if backend_label == "GPU":
+        return ("Write two short sentences saying the local GPU benchmark is working.", 20)
+    return ("Write one short sentence saying the local benchmark is working.", 16)
+
+
 def run_model_benchmarks(
     foundry_local: dict[str, Any] | None,
     acceleration: dict[str, Any] | None,
+    windows_ai_runtime: dict[str, Any] | None = None,
     discovered_models: list[dict[str, Any]] | None = None,
     selected_model_ids: list[str] | None = None,
     force: bool = False,
+    run_token: int | None = None,
 ) -> dict[str, Any]:
     ensure_data_dirs()
     cached = load_json(BENCHMARK_CACHE_PATH) if BENCHMARK_CACHE_PATH.exists() else {}
-
-    endpoint = str((foundry_local or {}).get("service_endpoint") or "").strip()
+    monitor_descriptor = discover_npu_monitor_descriptor()
     preferred_backend = str((acceleration or {}).get("preferred_backend", "cpu")).upper()
-    if not endpoint:
+    endpoint_models, benchmark_sources = collect_benchmark_sources(foundry_local, windows_ai_runtime)
+    if not endpoint_models:
         return {
             "available": False,
             "status": "unavailable",
-            "status_message": "Foundry Local is not running, so C: drive benchmarking is unavailable right now.",
+            "status_message": "No active local Foundry or Windows AI runtime benchmark endpoint is available right now.",
             "last_run": None,
             "results": [],
             "analysis_backend": preferred_backend,
@@ -426,27 +683,28 @@ def run_model_benchmarks(
             "best_efficiency_model": None,
         }
 
-    try:
-        payload = fetch_json(f"{endpoint.rstrip('/')}/v1/models")
-        endpoint_models = [str(item.get("id")) for item in payload.get("data", []) if item.get("id")]
-    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
-        result = {
-            "available": False,
-            "status": "error",
-            "status_message": f"Could not query the local model endpoint for C: drive benchmarking: {exc}",
-            "last_run": utc_now(),
-            "results": [],
-            "analysis_backend": preferred_backend,
-            "fastest_model": None,
-            "best_tokens_per_second": None,
-            "candidate_models": [],
-            "selected_models": [],
-            "best_efficiency_model": None,
-        }
-        BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
-        return result
-
     candidates = benchmark_candidate_models(endpoint_models, discovered_models, preferred_backend)
+    for candidate in candidates:
+        benchmark_model_id = str(candidate.get("benchmark_model_id") or "").strip()
+        source = benchmark_sources.get(benchmark_model_id)
+        if source:
+            candidate["benchmark_endpoint"] = source.get("endpoint")
+            candidate["benchmark_runtime"] = source.get("runtime")
+            if not candidate.get("location"):
+                candidate["location"] = source.get("location")
+            if str(candidate.get("runtime") or "").strip() == "file-scan":
+                candidate["runtime"] = source.get("runtime")
+
+    if force and not _benchmark_start_allowed():
+        result = benchmark_ready_state(
+            candidate_models=candidates,
+            analysis_backend=preferred_backend,
+            status_message="Benchmark stopped and reset. Ready to run again.",
+        )
+        _write_benchmark_cache_state(result)
+        if run_token is not None:
+            _finish_benchmark_run(run_token)
+        return result
 
     if not force:
         if cached:
@@ -506,140 +764,302 @@ def run_model_benchmarks(
             "selected_models": [],
             "best_efficiency_model": None,
         }
-        BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        _write_benchmark_cache_state(result)
         return result
+
+    run_token = run_token if run_token is not None else _begin_benchmark_run()
+    running_state = {
+        "available": True,
+        "status": "running",
+        "status_message": f"Benchmark running across {len(selected_candidates)} selected model(s)...",
+        "last_run": None,
+        "results": [],
+        "analysis_backend": preferred_backend,
+        "fastest_model": None,
+        "best_tokens_per_second": None,
+        "candidate_models": candidates,
+        "selected_models": selected_candidates,
+        "best_efficiency_model": None,
+    }
+    _write_benchmark_cache_state(running_state, run_token=run_token)
 
     benchmark_results: list[dict[str, Any]] = []
     seen_runnable_ids: set[str] = set()
-    for candidate in selected_candidates:
-        benchmark_model_id = candidate.get("benchmark_model_id")
-        if not benchmark_model_id:
-            benchmark_results.append(
-                {
-                    "model": candidate.get("label"),
-                    "model_id": candidate.get("id"),
-                    "backend": candidate.get("backend"),
-                    "latency_ms": None,
-                    "tokens_per_second": None,
-                    "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend")),
-                    "tokens_per_watt": None,
-                    "estimated_energy_wh": None,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "status": "inventory-only",
-                    "preview": "Discovered on C: drive, but no active local runtime endpoint is available for a direct benchmark.",
-                }
-            )
-            continue
+    try:
+        for candidate in selected_candidates:
+            if not _benchmark_run_is_current(run_token):
+                return _load_benchmark_cache_state() or benchmark_ready_state(
+                    candidate_models=candidates,
+                    analysis_backend=preferred_backend,
+                    status_message="Benchmark stopped and reset. Ready to run again.",
+                )
 
-        if benchmark_model_id in seen_runnable_ids:
-            continue
-        seen_runnable_ids.add(benchmark_model_id)
-        started = perf_counter()
-        try:
-            response = fetch_json(
-                f"{endpoint.rstrip('/')}/v1/chat/completions",
-                {
-                    "model": benchmark_model_id,
-                    "temperature": 0.0,
-                    "max_tokens": 48,
-                    "stream": False,
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": "In one short sentence, say that local AI benchmarking is working.",
-                        }
+            benchmark_model_id = candidate.get("benchmark_model_id")
+            if not benchmark_model_id:
+                benchmark_results.append(
+                    {
+                        "model": candidate.get("label"),
+                        "model_id": candidate.get("id"),
+                        "backend": candidate.get("backend"),
+                        "latency_ms": None,
+                        "tokens_per_second": None,
+                        "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend")),
+                        "tokens_per_watt": None,
+                        "cpu_utilization_pct": None,
+                        "gpu_utilization_pct": None,
+                        "npu_utilization_pct": None,
+                        "estimated_energy_wh": None,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "status": "inventory-only",
+                        "preview": "Discovered on C: drive, but no active local runtime endpoint is available for a direct benchmark.",
+                    }
+                )
+                continue
+
+            if benchmark_model_id in seen_runnable_ids:
+                continue
+            seen_runnable_ids.add(benchmark_model_id)
+            benchmark_endpoint = str(candidate.get("benchmark_endpoint") or "").strip()
+            if not benchmark_endpoint:
+                benchmark_results.append(
+                    {
+                        "model": candidate.get("label") or display_model_name(benchmark_model_id),
+                        "model_id": benchmark_model_id,
+                        "backend": candidate.get("backend") or preferred_backend,
+                        "latency_ms": None,
+                        "tokens_per_second": None,
+                        "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend") or preferred_backend),
+                        "tokens_per_watt": None,
+                        "cpu_utilization_pct": None,
+                        "gpu_utilization_pct": None,
+                        "npu_utilization_pct": None,
+                        "estimated_energy_wh": None,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "status": "error",
+                        "preview": benchmark_failure_message(candidate),
+                    }
+                )
+                continue
+
+            prompt_text, max_tokens = benchmark_prompt_for_candidate(candidate, benchmark_model_id)
+            is_npu_benchmark = str(candidate.get("backend") or preferred_backend).upper() == "NPU"
+
+            def invoke_benchmark_prompt() -> tuple[dict[str, Any], str]:
+                return fetch_json_from_candidates(
+                    [
+                        f"{benchmark_endpoint.rstrip('/')}/v1/chat/completions",
+                        f"{benchmark_endpoint.rstrip('/').replace('127.0.0.1', 'localhost')}/v1/chat/completions",
                     ],
-                },
-            )
-            elapsed_seconds = max(perf_counter() - started, 0.001)
-            message = str((((response.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
-            usage = response.get("usage", {}) or {}
-            prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
-            completion_tokens = int(usage.get("completion_tokens", 0) or 0)
-            total_tokens = int(usage.get("total_tokens", 0) or 0)
-            if completion_tokens <= 0:
-                completion_tokens = estimate_token_count(message)
-            if total_tokens <= 0:
-                total_tokens = prompt_tokens + completion_tokens
-            backend_label = str(candidate.get("backend") or preferred_backend)
-            estimated_power = estimated_backend_power_watts(backend_label)
-            tokens_per_watt = round((completion_tokens / elapsed_seconds) / estimated_power, 3) if completion_tokens else None
-            estimated_energy_wh = round(estimated_power * elapsed_seconds / 3600, 4)
-            benchmark_results.append(
-                {
-                    "model": candidate.get("label") or display_model_name(benchmark_model_id),
-                    "model_id": benchmark_model_id,
-                    "backend": backend_label,
-                    "latency_ms": round(elapsed_seconds * 1000, 1),
-                    "tokens_per_second": round(completion_tokens / elapsed_seconds, 2) if completion_tokens else None,
-                    "estimated_power_watts": estimated_power,
-                    "tokens_per_watt": tokens_per_watt,
-                    "estimated_energy_wh": estimated_energy_wh,
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens,
-                    "status": "ok",
-                    "preview": message[:120],
-                }
-            )
-        except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, KeyError, TypeError) as exc:
-            benchmark_results.append(
-                {
-                    "model": candidate.get("label") or display_model_name(benchmark_model_id),
-                    "model_id": benchmark_model_id,
-                    "backend": candidate.get("backend") or preferred_backend,
-                    "latency_ms": None,
-                    "tokens_per_second": None,
-                    "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend") or preferred_backend),
-                    "tokens_per_watt": None,
-                    "estimated_energy_wh": None,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "status": "error",
-                    "preview": str(exc),
-                }
-            )
+                    {
+                        "model": benchmark_model_id,
+                        "temperature": 0.0,
+                        "max_tokens": max_tokens,
+                        "stream": False,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": prompt_text,
+                            }
+                        ],
+                    },
+                    timeout=75,
+                )
 
-    successful = [item for item in benchmark_results if item.get("status") == "ok" and item.get("latency_ms") is not None]
-    fastest = min(successful, key=lambda item: float(item.get("latency_ms", 0)), default=None)
-    best_tps = max(
-        (float(item.get("tokens_per_second", 0) or 0) for item in successful),
-        default=0.0,
-    )
-    best_efficiency = max(
-        successful,
-        key=lambda item: float(item.get("tokens_per_watt", 0) or 0),
-        default=None,
-    )
+            utilization_samples: list[dict[str, float]] = []
+            stop_event = Event()
+            started = perf_counter()
+            try:
+                if is_npu_benchmark:
+                    try:
+                        fetch_json_from_candidates(
+                            [
+                                f"{benchmark_endpoint.rstrip('/')}/v1/chat/completions",
+                                f"{benchmark_endpoint.rstrip('/').replace('127.0.0.1', 'localhost')}/v1/chat/completions",
+                            ],
+                            {
+                                "model": benchmark_model_id,
+                                "temperature": 0.0,
+                                "max_tokens": 10,
+                                "stream": False,
+                                "messages": [
+                                    {
+                                        "role": "user",
+                                        "content": "Say: warmup complete.",
+                                    }
+                                ],
+                            },
+                            timeout=30,
+                        )
+                    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, KeyError, TypeError):
+                        pass
 
-    result = {
-        "available": True,
-        "status": "ok" if successful else "error",
-        "status_message": (
-            f"Benchmarked {len(successful)} runnable C: drive model(s). "
-            + (
-                f"{len([item for item in benchmark_results if item.get('status') == 'inventory-only'])} selected model(s) were inventory-only. "
-                if any(item.get("status") == "inventory-only" for item in benchmark_results)
-                else ""
+                sampler = Thread(
+                    target=collect_utilization_samples,
+                    args=(stop_event, monitor_descriptor, utilization_samples),
+                    daemon=True,
+                )
+                sampler.start()
+                sleep(0.25)
+                started = perf_counter()
+                response, _ = invoke_benchmark_prompt()
+                elapsed_seconds = max(perf_counter() - started, 0.001)
+                stop_event.set()
+                sampler.join(timeout=22)
+                if not _benchmark_run_is_current(run_token):
+                    return _load_benchmark_cache_state() or benchmark_ready_state(
+                        candidate_models=candidates,
+                        analysis_backend=preferred_backend,
+                        status_message="Benchmark stopped and reset. Ready to run again.",
+                    )
+                message = str((((response.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
+                usage = response.get("usage", {}) or {}
+                prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+                completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+                total_tokens = int(usage.get("total_tokens", 0) or 0)
+                if completion_tokens <= 0:
+                    completion_tokens = estimate_token_count(message)
+                if total_tokens <= 0:
+                    total_tokens = prompt_tokens + completion_tokens
+                backend_label = str(candidate.get("backend") or preferred_backend)
+                estimated_power = estimated_backend_power_watts(backend_label)
+                tokens_per_watt = round((completion_tokens / elapsed_seconds) / estimated_power, 3) if completion_tokens else None
+                estimated_energy_wh = round(estimated_power * elapsed_seconds / 3600, 4)
+                utilization = summarize_utilization_samples(utilization_samples)
+
+                if is_npu_benchmark and float(utilization.get("npu", 0.0) or 0.0) <= 0.0:
+                    retry_samples: list[dict[str, float]] = []
+                    retry_stop = Event()
+                    retry_sampler = Thread(
+                        target=collect_utilization_samples,
+                        args=(retry_stop, monitor_descriptor, retry_samples),
+                        daemon=True,
+                    )
+                    retry_sampler.start()
+                    sleep(0.25)
+                    retry_started = perf_counter()
+                    try:
+                        invoke_benchmark_prompt()
+                    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, KeyError, TypeError):
+                        pass
+                    retry_elapsed = max(perf_counter() - retry_started, 0.001)
+                    retry_stop.set()
+                    retry_sampler.join(timeout=22)
+                    retry_utilization = summarize_utilization_samples(retry_samples)
+                    if float(retry_utilization.get("npu", 0.0) or 0.0) > float(utilization.get("npu", 0.0) or 0.0):
+                        utilization = retry_utilization
+                        elapsed_seconds = max(elapsed_seconds, retry_elapsed)
+
+                benchmark_results.append(
+                    {
+                        "model": candidate.get("label") or display_model_name(benchmark_model_id),
+                        "model_id": benchmark_model_id,
+                        "backend": backend_label,
+                        "latency_ms": round(elapsed_seconds * 1000, 1),
+                        "tokens_per_second": round(completion_tokens / elapsed_seconds, 2) if completion_tokens else None,
+                        "estimated_power_watts": estimated_power,
+                        "tokens_per_watt": tokens_per_watt,
+                        "cpu_utilization_pct": utilization["cpu"],
+                        "gpu_utilization_pct": utilization["gpu"],
+                        "npu_utilization_pct": utilization["npu"],
+                        "estimated_energy_wh": estimated_energy_wh,
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": total_tokens,
+                        "status": "ok",
+                        "preview": message[:120],
+                    }
+                )
+            except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, KeyError, TypeError) as exc:
+                stop_event.set()
+                sampler.join(timeout=22)
+                utilization = summarize_utilization_samples(utilization_samples)
+                benchmark_results.append(
+                    {
+                        "model": candidate.get("label") or display_model_name(benchmark_model_id),
+                        "model_id": benchmark_model_id,
+                        "backend": candidate.get("backend") or preferred_backend,
+                        "latency_ms": None,
+                        "tokens_per_second": None,
+                        "estimated_power_watts": estimated_backend_power_watts(candidate.get("backend") or preferred_backend),
+                        "tokens_per_watt": None,
+                        "cpu_utilization_pct": utilization["cpu"] if utilization_samples else None,
+                        "gpu_utilization_pct": utilization["gpu"] if utilization_samples else None,
+                        "npu_utilization_pct": utilization["npu"] if utilization_samples else None,
+                        "estimated_energy_wh": None,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "status": "error",
+                        "preview": benchmark_failure_message(candidate, exc),
+                    }
+                )
+
+        successful = [item for item in benchmark_results if item.get("status") == "ok" and item.get("latency_ms") is not None]
+        error_detail = next(
+            (
+                str(item.get("preview")).strip()
+                for item in benchmark_results
+                if item.get("status") == "error" and str(item.get("preview") or "").strip()
+            ),
+            "",
+        )
+        fastest = min(successful, key=lambda item: float(item.get("latency_ms", 0)), default=None)
+        best_tps = max(
+            (float(item.get("tokens_per_second", 0) or 0) for item in successful),
+            default=0.0,
+        )
+        best_efficiency = max(
+            successful,
+            key=lambda item: float(item.get("tokens_per_watt", 0) or 0),
+            default=None,
+        )
+
+        result = {
+            "available": True,
+            "status": "ok" if successful else "error",
+            "status_message": (
+                f"Benchmarked {len(successful)} runnable C: drive model(s). "
+                + (
+                    f"{len([item for item in benchmark_results if item.get('status') == 'inventory-only'])} selected model(s) were inventory-only. "
+                    if any(item.get("status") == "inventory-only" for item in benchmark_results)
+                    else ""
+                )
+                + "USB-connected drive models are not tested."
+                if successful
+                else (
+                    f"No selected C: drive models completed the benchmark successfully. {error_detail}"
+                    if error_detail
+                    else "No selected C: drive models completed the benchmark successfully."
+                )
+            ),
+            "last_run": utc_now(),
+            "results": benchmark_results,
+            "analysis_backend": preferred_backend,
+            "fastest_model": fastest.get("model") if fastest else None,
+            "best_tokens_per_second": round(best_tps, 2) if best_tps else None,
+            "best_efficiency_model": best_efficiency.get("model") if best_efficiency else None,
+            "candidate_models": candidates,
+            "selected_models": selected_candidates,
+        }
+        if not _benchmark_run_is_current(run_token):
+            return _load_benchmark_cache_state() or benchmark_ready_state(
+                candidate_models=candidates,
+                analysis_backend=preferred_backend,
+                status_message="Benchmark stopped and reset. Ready to run again.",
             )
-            + "USB-connected drive models are not tested."
-            if successful
-            else "No selected C: drive models completed the benchmark successfully."
-        ),
-        "last_run": utc_now(),
-        "results": benchmark_results,
-        "analysis_backend": preferred_backend,
-        "fastest_model": fastest.get("model") if fastest else None,
-        "best_tokens_per_second": round(best_tps, 2) if best_tps else None,
-        "best_efficiency_model": best_efficiency.get("model") if best_efficiency else None,
-        "candidate_models": candidates,
-        "selected_models": selected_candidates,
-    }
-    BENCHMARK_CACHE_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
-    return result
+        if _write_benchmark_cache_state(result, run_token=run_token):
+            return result
+        return _load_benchmark_cache_state() or benchmark_ready_state(
+            candidate_models=candidates,
+            analysis_backend=preferred_backend,
+            status_message="Benchmark stopped and reset. Ready to run again.",
+        )
+    finally:
+        _finish_benchmark_run(run_token)
 
 
 def parse_json_object_from_text(raw_text: str) -> dict[str, Any]:
@@ -713,7 +1133,7 @@ def review_mcp_config_with_npu(
     }
 
     try:
-        response = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
+        response = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload, timeout=45)
         content = str(
             (((response.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
         ).strip()
@@ -1002,6 +1422,131 @@ def detect_foundry_local() -> dict[str, Any]:
         "catalog_model_count": catalog_model_count,
         "recent_requests": recent_requests,
     }
+
+
+def detect_windows_ai_runtime() -> dict[str, Any]:
+    endpoint_candidates = [
+        "http://127.0.0.1:5272",
+        "http://localhost:5272",
+        "http://[::1]:5272",
+    ]
+    endpoint = endpoint_candidates[0]
+    process_path = None
+    process_pid = None
+    home = Path.home()
+    aitk_root = home / ".aitk"
+    aitk_model_root = aitk_root / "models"
+    extension_root = home / ".vscode" / "extensions"
+    extension_paths = [str(path) for path in extension_root.glob("ms-windows-ai-studio.windows-ai-studio-*") if path.is_dir()] if extension_root.exists() else []
+
+    for proc in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
+        try:
+            name = str(proc.info.get("name") or "").strip().lower()
+            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+            if "inference.service.agent" not in name and "inference.service.agent" not in cmdline:
+                continue
+            process_path = str(proc.info.get("exe") or "").strip() or None
+            process_pid = int(proc.info.get("pid") or 0) or None
+            break
+        except (psutil.AccessDenied, psutil.NoSuchProcess, OSError, ValueError, TypeError):
+            continue
+
+    runtime_models: list[str] = []
+    endpoint_ready = False
+    status_message = "Windows Copilot Runtime was not detected."
+    try:
+        payload, chosen_url = fetch_json_from_candidates(
+            [f"{item}/v1/models" for item in endpoint_candidates],
+            timeout=3,
+        )
+        endpoint = chosen_url.rsplit("/v1/models", 1)[0]
+        runtime_models = [str(item.get("id")) for item in payload.get("data", []) if item.get("id")]
+        endpoint_ready = True
+        if runtime_models:
+            status_message = (
+                f"Windows Copilot Runtime is ready with {len(runtime_models)} provisioned model(s), including "
+                f"{', '.join((display_model_name(model) or model) for model in runtime_models[:3])}."
+            )
+        else:
+            status_message = "Windows Copilot Runtime is running, but no provisioned models were returned yet."
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        if process_path:
+            status_message = (
+                "AI Toolkit Inference Agent is running, but the Windows runtime models endpoint on localhost:5272 "
+                "did not respond yet."
+            )
+
+    phi_silica_hint = False
+    if aitk_model_root.exists():
+        phi_silica_hint = (aitk_model_root / "wcr").exists()
+
+    if not phi_silica_hint and aitk_root.exists():
+        for log_path in sorted(aitk_root.glob("*.log"), key=lambda item: item.stat().st_mtime, reverse=True)[:20]:
+            text = load_text(log_path).lower()
+            if any(token in text for token in ("phi silica", "phi-silica", "phisilica")):
+                phi_silica_hint = True
+                break
+
+    if phi_silica_hint and not any("phi-silica" in model.lower() or "phisilica" in model.lower() for model in runtime_models):
+        runtime_models.append("phi-silica")
+
+    if runtime_models and not endpoint_ready and not process_path:
+        status_message = (
+            "Windows AI Toolkit artifacts were detected locally, including Phi Silica, even though the live "
+            "runtime endpoint is not active right now."
+        )
+    elif phi_silica_hint and "Phi Silica" not in status_message and "phi-silica" not in status_message.lower():
+        status_message += " Phi Silica artifacts were also detected locally."
+
+    return {
+        "installed": bool(process_path or endpoint_ready or runtime_models or extension_paths or aitk_model_root.exists()),
+        "service_endpoint": endpoint if process_path or endpoint_ready else None,
+        "process_running": bool(process_path),
+        "process_pid": process_pid,
+        "process_path": process_path,
+        "extension_paths": extension_paths,
+        "aitk_model_root": str(aitk_model_root) if aitk_model_root.exists() else None,
+        "models": runtime_models,
+        "phi_silica_detected": phi_silica_hint,
+        "status_message": status_message,
+    }
+
+
+def discover_windows_runtime_models(windows_runtime: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    windows_runtime = windows_runtime or {}
+    runtime_models = [str(item) for item in windows_runtime.get("models", []) if str(item).strip()]
+    if not runtime_models:
+        return []
+
+    process_path = str(windows_runtime.get("process_path") or "").strip() or None
+    drive = Path(process_path).drive if process_path else os.environ.get("SystemDrive", "C:")
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for model_id in runtime_models:
+        key = normalize_model_key(model_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        lowered = model_id.lower()
+        friendly_name = display_model_name(model_id) or model_id
+        results.append(
+            {
+                "name": friendly_name,
+                "runtime": "windows-ai",
+                "format": "runtime",
+                "size_bytes": 0,
+                "path": process_path,
+                "last_modified": None,
+                "device_type": "NPU" if any(token in lowered for token in ("silica", "npu", "qnn")) else "runtime",
+                "execution_provider": "Windows Copilot Runtime",
+                "location": "Windows Copilot Runtime (AI Toolkit)",
+                "on_usb": False,
+                "drive": drive,
+            }
+        )
+
+    return results
 
 
 def discover_mcp_configs() -> list[Path]:
@@ -1338,6 +1883,371 @@ def detect_acceleration(foundry_local: dict[str, Any] | None = None) -> dict[str
     }
 
 
+def discover_npu_monitor_descriptor(force_refresh: bool = False) -> dict[str, Any]:
+    global _NPU_DESCRIPTOR_CACHE, _NPU_DESCRIPTOR_REFRESH_AT
+
+    if (
+        _NPU_DESCRIPTOR_CACHE
+        and not force_refresh
+        and perf_counter() - _NPU_DESCRIPTOR_REFRESH_AT < 60
+    ):
+        return _NPU_DESCRIPTOR_CACHE
+
+    descriptor = powershell_json_object(
+        r"""
+        $result = [ordered]@{
+            gpu_name = ''
+            gpu_luid = ''
+            npu_name = ''
+            npu_luid = ''
+            npu_counter_path = ''
+        }
+        try {
+            $gpuDevice = Get-CimInstance Win32_VideoController | Select-Object -First 1
+            if ($gpuDevice) { $result.gpu_name = $gpuDevice.Name }
+        } catch {}
+        try {
+            $npuDevice = Get-PnpDevice -Class ComputeAccelerator -Status OK -ErrorAction Stop | Select-Object -First 1
+            if ($npuDevice) { $result.npu_name = $npuDevice.FriendlyName }
+        } catch {}
+        if (-not $result.npu_name) {
+            try {
+                $npuFallback = Get-CimInstance Win32_PnPEntity |
+                    Where-Object { $_.Name -match '(?i)\b(NPU|Neural Processor|AI Boost|Ryzen AI|Hexagon|Intel\(R\) AI Boost)\b' } |
+                    Select-Object -First 1
+                if ($npuFallback) { $result.npu_name = $npuFallback.Name }
+            } catch {}
+        }
+
+        try {
+            $samples = (Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop).CounterSamples
+            $luidEngines = @{}
+            $luidTotals = @{}
+            foreach ($sample in $samples) {
+                if ($sample.InstanceName -match 'luid_(?<luid>0x[0-9a-f]+_0x[0-9a-f]+).*engtype_(?<engine>\w+)') {
+                    $luid = $Matches['luid']
+                    $engine = $Matches['engine'].ToLowerInvariant()
+                    if (-not $luidEngines.ContainsKey($luid)) {
+                        $luidEngines[$luid] = [System.Collections.Generic.HashSet[string]]::new()
+                        $luidTotals[$luid] = 0.0
+                    }
+                    [void]$luidEngines[$luid].Add($engine)
+                    $luidTotals[$luid] += [double]$sample.CookedValue
+                }
+            }
+
+            $gpuLuid = $null
+            $bestCount = 0
+            foreach ($luid in $luidEngines.Keys) {
+                $engines = $luidEngines[$luid]
+                if (($engines.Contains('3d') -or $engines.Contains('graphics')) -and $engines.Count -gt $bestCount) {
+                    $gpuLuid = $luid
+                    $bestCount = $engines.Count
+                }
+            }
+            if ($gpuLuid) { $result.gpu_luid = $gpuLuid }
+
+            foreach ($luid in $luidEngines.Keys) {
+                $engines = $luidEngines[$luid]
+                if ($luid -ne $gpuLuid -and $engines.Contains('compute') -and $engines.Count -le 2) {
+                    $result.npu_luid = $luid
+                    break
+                }
+            }
+
+            if (-not $result.npu_luid) {
+                $fallbackLuid = $null
+                $fallbackScore = -1.0
+                foreach ($luid in $luidEngines.Keys) {
+                    if ($luid -eq $gpuLuid) { continue }
+                    $engines = $luidEngines[$luid]
+                    $score = [double]($luidTotals[$luid])
+                    if ($engines.Contains('compute')) { $score += 100.0 }
+                    if ($engines.Count -le 3) { $score += 25.0 }
+                    if ($score -gt $fallbackScore) {
+                        $fallbackScore = $score
+                        $fallbackLuid = $luid
+                    }
+                }
+                if ($fallbackLuid) { $result.npu_luid = $fallbackLuid }
+            }
+        } catch {}
+
+        if (-not $result.npu_counter_path) {
+            foreach ($keyword in @('NPU', 'Neural', 'Hexagon', 'XDNA', 'AI Boost', 'Compute Device')) {
+                $sets = Get-Counter -ListSet "*$keyword*" -ErrorAction SilentlyContinue
+                if ($sets) {
+                    $set = $sets[0]
+                    $utilPath = $set.Paths | Where-Object { $_ -match 'Utilization|Usage|Busy|Activity' } | Select-Object -First 1
+                    if (-not $utilPath -and $set.Paths.Count -gt 0) { $utilPath = $set.Paths[0] }
+                    if ($utilPath) {
+                        $result.npu_counter_path = $utilPath
+                        if (-not $result.npu_name) { $result.npu_name = $set.CounterSetName }
+                        break
+                    }
+                }
+            }
+        }
+
+        $result | ConvertTo-Json -Compress
+        """,
+        timeout=75,
+    )
+
+    if not isinstance(descriptor, dict):
+        descriptor = {}
+    _NPU_DESCRIPTOR_CACHE = descriptor
+    _NPU_DESCRIPTOR_REFRESH_AT = perf_counter()
+    return descriptor
+
+
+def sample_npu_utilization(descriptor: dict[str, Any] | None = None) -> float:
+    return sample_accelerator_utilization(descriptor).get("npu", 0.0)
+
+
+def sample_accelerator_utilization(descriptor: dict[str, Any] | None = None) -> dict[str, float]:
+    descriptor = descriptor or {}
+    gpu_luid = str(descriptor.get("gpu_luid") or "").strip()
+    npu_luid = str(descriptor.get("npu_luid") or "").strip()
+    counter_path = str(descriptor.get("npu_counter_path") or "").strip().replace("'", "''")
+
+    payload = powershell_json_object(
+        f"""
+        $result = [ordered]@{{ gpu = 0; npu = 0 }}
+        try {{
+            $samples = (Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples
+            if ($samples) {{
+                $rows = @()
+                foreach ($sample in $samples) {{
+                    $instanceName = [string]$sample.InstanceName
+                    if ($instanceName -match 'luid_(?<luid>0x[0-9a-f]+_0x[0-9a-f]+).*engtype_(?<engine>\\w+)') {{
+                        $rows += [PSCustomObject]@{{
+                            luid = $Matches['luid']
+                            engine = $Matches['engine'].ToLowerInvariant()
+                            value = [double]$sample.CookedValue
+                        }}
+                    }}
+                }}
+
+                if ($rows.Count -gt 0) {{
+                    $resolvedGpuLuid = '{gpu_luid}'
+                    if (-not $resolvedGpuLuid) {{
+                        $gpuGroup = $rows |
+                            Where-Object {{ $_.engine -in @('3d', 'graphics') }} |
+                            Group-Object luid |
+                            Sort-Object Count -Descending |
+                            Select-Object -First 1
+                        if ($gpuGroup) {{ $resolvedGpuLuid = [string]$gpuGroup.Name }}
+                    }}
+
+                    $resolvedNpuLuid = '{npu_luid}'
+                    if (-not $resolvedNpuLuid) {{
+                        $npuGroup = $rows |
+                            Where-Object {{ $_.luid -ne $resolvedGpuLuid }} |
+                            Group-Object luid |
+                            Sort-Object {{
+                                $sum = ($_.Group | Measure-Object value -Sum).Sum
+                                $hasCompute = @($_.Group | Where-Object {{ $_.engine -eq 'compute' }}).Count -gt 0
+                                if ($hasCompute) {{ [double]$sum + 100.0 }} else {{ [double]$sum }}
+                            }} -Descending |
+                            Select-Object -First 1
+                        if ($npuGroup) {{ $resolvedNpuLuid = [string]$npuGroup.Name }}
+                    }}
+
+                    if ($resolvedGpuLuid) {{
+                        $gpu = ($rows |
+                            Where-Object {{ $_.luid -eq $resolvedGpuLuid -and $_.engine -in @('3d', 'graphics', 'compute') }} |
+                            Measure-Object value -Sum).Sum
+                    }} else {{
+                        $gpu = ($rows |
+                            Where-Object {{ $_.engine -in @('3d', 'graphics') }} |
+                            Measure-Object value -Sum).Sum
+                    }}
+                    if ($null -ne $gpu) {{ $result.gpu = [math]::Round([math]::Min([double]$gpu, 100), 1) }}
+
+                    if ($resolvedNpuLuid) {{
+                        $npu = ($rows |
+                            Where-Object {{ $_.luid -eq $resolvedNpuLuid }} |
+                            Measure-Object value -Sum).Sum
+                        if ($null -ne $npu) {{ $result.npu = [math]::Round([math]::Min([double]$npu, 100), 1) }}
+                    }} elseif ($result.gpu -lt 20) {{
+                        $npuFallback = ($rows |
+                            Where-Object {{ $_.engine -eq 'compute' }} |
+                            Measure-Object value -Sum).Sum
+                        if ($null -ne $npuFallback) {{ $result.npu = [math]::Round([math]::Min([double]$npuFallback, 100), 1) }}
+                    }}
+                }}
+            }}
+        }} catch {{}}
+
+        if ($result.npu -eq 0 -and '{counter_path}') {{
+            try {{
+                $npuCounter = ((Get-Counter '{counter_path}' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object CookedValue -Sum).Sum
+                if ($null -ne $npuCounter) {{ $result.npu = [math]::Round([math]::Min([double]$npuCounter, 100), 1) }}
+            }} catch {{}}
+        }}
+
+        $result | ConvertTo-Json -Compress
+        """
+    )
+
+    if not isinstance(payload, dict):
+        return {"gpu": 0.0, "npu": 0.0}
+
+    try:
+        gpu_value = max(0.0, min(float(payload.get("gpu", 0) or 0), 100.0))
+    except (TypeError, ValueError):
+        gpu_value = 0.0
+    try:
+        npu_value = max(0.0, min(float(payload.get("npu", 0) or 0), 100.0))
+    except (TypeError, ValueError):
+        npu_value = 0.0
+    return {"gpu": gpu_value, "npu": npu_value}
+
+
+def sample_gpu_utilization(descriptor: dict[str, Any] | None = None) -> float:
+    return sample_accelerator_utilization(descriptor).get("gpu", 0.0)
+
+
+def sample_system_utilization(descriptor: dict[str, Any] | None = None) -> dict[str, float]:
+    accelerators = sample_accelerator_utilization(descriptor)
+    return {
+        "cpu": round(psutil.cpu_percent(interval=0.1), 1),
+        "gpu": round(float(accelerators.get("gpu", 0.0) or 0.0), 1),
+        "npu": round(float(accelerators.get("npu", 0.0) or 0.0), 1),
+    }
+
+
+def collect_utilization_burst(
+    descriptor: dict[str, Any] | None = None,
+    duration_seconds: float = 3.0,
+    interval_ms: int = 200,
+    stop_event: Event | None = None,
+) -> list[dict[str, float]]:
+    descriptor = descriptor or {}
+    delay_seconds = max(0.15, float(interval_ms) / 1000.0)
+    deadline = perf_counter() + max(0.8, float(duration_seconds))
+    normalized: list[dict[str, float]] = []
+
+    while perf_counter() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            break
+        normalized.append(sample_system_utilization(descriptor))
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            break
+        sleep(min(delay_seconds, remaining))
+
+    return normalized
+
+
+def collect_utilization_samples(
+    stop_event: Event,
+    descriptor: dict[str, Any] | None,
+    samples: list[dict[str, float]],
+) -> None:
+    samples.extend(collect_utilization_burst(descriptor, duration_seconds=8.5, interval_ms=250, stop_event=stop_event))
+
+
+def summarize_utilization_samples(samples: list[dict[str, float]]) -> dict[str, float]:
+    if not samples:
+        return {"cpu": 0.0, "gpu": 0.0, "npu": 0.0}
+
+    summary: dict[str, float] = {}
+    for metric in ("cpu", "gpu", "npu"):
+        values = [max(0.0, float(item.get(metric, 0.0) or 0.0)) for item in samples]
+        average = round(sum(values) / len(values), 1)
+        peak = round(max(values), 1)
+        summary[f"{metric}_average"] = average
+        summary[f"{metric}_peak"] = peak
+        summary[metric] = peak
+    return summary
+
+
+def get_live_npu_monitor(
+    foundry_local: dict[str, Any] | None = None,
+    acceleration: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    descriptor = discover_npu_monitor_descriptor()
+    acceleration = acceleration or {}
+    foundry_local = foundry_local or {}
+
+    hardware_names = [str(name) for name in acceleration.get("npu_hardware", []) if str(name).strip()]
+    monitor_name = str(descriptor.get("npu_name") or (hardware_names[0] if hardware_names else "NPU")).strip()
+    available = bool(
+        hardware_names or descriptor.get("npu_name") or descriptor.get("npu_luid") or descriptor.get("npu_counter_path")
+    )
+    live_accelerators = sample_accelerator_utilization(descriptor)
+    percent = live_accelerators.get("npu", 0.0) if available else 0.0
+    NPU_HISTORY.append(percent)
+    cpu_percent = round(psutil.cpu_percent(interval=0.1), 1)
+    gpu_percent = live_accelerators.get("gpu", 0.0)
+    CPU_HISTORY.append(cpu_percent)
+    GPU_HISTORY.append(gpu_percent)
+
+    recent_requests = foundry_local.get("recent_requests", {}) if isinstance(foundry_local, dict) else {}
+    recent_model = display_model_name(next(iter(recent_requests), None))
+    provider_name = str(foundry_local.get("provider_name") or "").strip()
+    if not provider_name:
+        provider_name = next(
+            (item for item in acceleration.get("onnx_providers", []) if "QNN" in str(item) or "NPU" in str(item)),
+            "",
+        )
+
+    source = (
+        "GPU compute engine counters"
+        if descriptor.get("npu_luid")
+        else "Windows performance counter"
+        if descriptor.get("npu_counter_path")
+        else "Windows hardware detection"
+    )
+
+    if not available:
+        status = "Not detected"
+        detail = "No Windows NPU device is visible to the app."
+    elif percent >= 1.0:
+        status = "Active"
+        detail = f"{percent:.1f}% utilization right now."
+    elif foundry_local.get("provider_ready"):
+        status = "Ready"
+        detail = "NPU runtime is available and idle."
+    else:
+        status = "Detected"
+        detail = "NPU hardware is present on this PC."
+
+    return {
+        "available": available,
+        "name": monitor_name,
+        "percent": round(percent, 1),
+        "history": [round(item, 1) for item in NPU_HISTORY],
+        "status": status,
+        "detail": detail,
+        "source": source,
+        "provider": provider_name,
+        "backend": str(acceleration.get("preferred_backend", "cpu")).upper(),
+        "recent_model": recent_model,
+        "recent_request_count": int(sum(int(count) for count in recent_requests.values())) if recent_requests else 0,
+        "last_updated": utc_now(),
+        "cpu": {
+            "name": str(acceleration.get("processor_name") or "CPU"),
+            "percent": cpu_percent,
+            "history": [round(item, 1) for item in CPU_HISTORY],
+        },
+        "gpu": {
+            "name": str(descriptor.get("gpu_name") or "GPU"),
+            "percent": round(gpu_percent, 1),
+            "history": [round(item, 1) for item in GPU_HISTORY],
+            "available": bool(descriptor.get("gpu_name") or descriptor.get("gpu_luid")),
+        },
+        "npu": {
+            "name": monitor_name,
+            "percent": round(percent, 1),
+            "history": [round(item, 1) for item in NPU_HISTORY],
+            "available": available,
+        },
+    }
+
+
 def running_processes() -> list[dict[str, Any]]:
     interesting = {
         "ollama",
@@ -1466,6 +2376,73 @@ def safe_stat(path: Path) -> tuple[int, str | None]:
         return int(stat.st_size), modified
     except OSError:
         return 0, None
+
+
+def infer_model_consumer_app(
+    model: dict[str, Any],
+    active_processes: list[dict[str, Any]] | None = None,
+    foundry_local: dict[str, Any] | None = None,
+    windows_ai_runtime: dict[str, Any] | None = None,
+) -> str:
+    runtime = str(model.get("runtime") or "").strip().lower()
+    path = str(model.get("path") or "").strip().lower()
+    name = str(model.get("name") or "").strip().lower()
+
+    process_names = {str(proc.get("name") or "").strip().lower() for proc in (active_processes or [])}
+    active_text = " ".join(process_names)
+    foundry_recent = {
+        normalize_model_key(model_name)
+        for model_name in ((foundry_local or {}).get("recent_requests", {}) or {}).keys()
+    }
+    model_key = normalize_model_key(name)
+
+    def mark_active(label: str, active: bool) -> str:
+        return f"{label} (active)" if active else label
+
+    if runtime == "foundry-local" or ".foundry\\cache\\models" in path or ".hybrid-ai-use-case-builder\\cache\\models" in path:
+        label = "Foundry Local"
+        if ".hybrid-ai-use-case-builder" in path:
+            label = "VS Code AI Toolkit / Foundry Local"
+        is_active = "foundry" in active_text or "openvino" in active_text or model_key in foundry_recent
+        return mark_active(label, is_active)
+
+    if runtime == "windows-ai":
+        if "visualstudio" in path or "intellicode" in path:
+            label = "Visual Studio"
+        elif "\\microsoft\\office\\ai\\" in path or "\\augloop\\" in path:
+            label = "Microsoft Office"
+        elif "windows-ai-studio" in path or "phi-silica" in name or "silica" in path:
+            label = "VS Code AI Toolkit / Windows AI"
+        else:
+            label = "Windows AI Runtime"
+        is_active = "inference.service.agent" in active_text or bool((windows_ai_runtime or {}).get("service_endpoint"))
+        return mark_active(label, is_active)
+
+    if runtime == "ollama" or ".ollama\\" in path:
+        return mark_active("Ollama", "ollama" in active_text)
+
+    if runtime == "lm-studio" or "lm studio" in path or "lm-studio" in path:
+        return mark_active("LM Studio", "lm studio" in active_text or "lmstudio" in active_text)
+
+    if "visualstudio" in path or "intellicode" in path:
+        return "Visual Studio"
+
+    if "\\microsoft\\office\\ai\\" in path or "\\augloop\\" in path:
+        return "Microsoft Office"
+
+    if "comfyui" in path or "comfyui" in active_text:
+        return mark_active("ComfyUI", "comfyui" in active_text)
+
+    if "invokeai" in path or "invokeai" in active_text:
+        return mark_active("InvokeAI", "invokeai" in active_text)
+
+    if runtime == "openvino" or "openvino" in path:
+        return mark_active("OpenVINO app / project", "openvino" in active_text)
+
+    if runtime == "hugging-face" or "huggingface" in path:
+        return "Hugging Face app / cache"
+
+    return "Local files only"
 
 
 def discover_foundry_models() -> list[dict[str, Any]]:
@@ -1658,11 +2635,15 @@ def open_url_for_path(model_path: str | None) -> str | None:
 
 def collect_snapshot(
     force_mcp_scan: bool = False,
-    force_benchmarks: bool = False,
-    selected_benchmark_models: list[str] | None = None,
 ) -> dict[str, Any]:
     foundry_local = detect_foundry_local()
-    models = discover_foundry_models() + discover_ollama_manifests() + discover_model_files()
+    windows_ai_runtime = detect_windows_ai_runtime()
+    models = (
+        discover_foundry_models()
+        + discover_windows_runtime_models(windows_ai_runtime)
+        + discover_ollama_manifests()
+        + discover_model_files()
+    )
     acceleration = detect_acceleration(foundry_local)
     return {
         "scan_time": utc_now(),
@@ -1675,13 +2656,7 @@ def collect_snapshot(
         },
         "acceleration": acceleration,
         "foundry_local": foundry_local,
-        "benchmarks": run_model_benchmarks(
-            foundry_local=foundry_local,
-            acceleration=acceleration,
-            discovered_models=models,
-            selected_model_ids=selected_benchmark_models,
-            force=force_benchmarks,
-        ),
+        "windows_ai_runtime": windows_ai_runtime,
         "mcp_security": scan_mcp_security(force=force_mcp_scan, foundry_local=foundry_local, acceleration=acceleration),
         "scan_sources": describe_scan_sources(),
         "processes": running_processes(),
@@ -1703,14 +2678,8 @@ def write_snapshot(snapshot: dict[str, Any]) -> Path:
 
 def collect_and_store(
     force_mcp_scan: bool = False,
-    force_benchmarks: bool = False,
-    selected_benchmark_models: list[str] | None = None,
 ) -> dict[str, Any]:
-    snapshot = collect_snapshot(
-        force_mcp_scan=force_mcp_scan,
-        force_benchmarks=force_benchmarks,
-        selected_benchmark_models=selected_benchmark_models,
-    )
+    snapshot = collect_snapshot(force_mcp_scan=force_mcp_scan)
     snapshot_path = write_snapshot(snapshot)
     persist_snapshot(DB_PATH, snapshot, snapshot_path)
     return snapshot
@@ -1734,7 +2703,8 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
     latest_processes = snapshots[0].get("processes", []) if snapshots else []
     latest_scan_sources = snapshots[0].get("scan_sources", []) if snapshots else []
     latest_mcp_security = snapshots[0].get("mcp_security", {}) if snapshots else {}
-    latest_benchmarks = snapshots[0].get("benchmarks", {}) if snapshots else {}
+    latest_foundry_local = snapshots[0].get("foundry_local", {}) if snapshots else {}
+    latest_windows_ai_runtime = snapshots[0].get("windows_ai_runtime", {}) if snapshots else {}
     active_runtimes: dict[str, int] = {}
     storage_locations: dict[str, int] = {}
     preferred_backends: dict[str, int] = {}
@@ -1779,6 +2749,12 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         model["browse_path"] = browse_path_for_model(model.get("path"))
         model["file_url"] = file_uri_for_path(model.get("browse_path"))
         model["open_url"] = open_url_for_path(model.get("browse_path"))
+        model["used_by_app"] = infer_model_consumer_app(
+            model,
+            active_processes=latest_processes,
+            foundry_local=latest_foundry_local if isinstance(latest_foundry_local, dict) else {},
+            windows_ai_runtime=latest_windows_ai_runtime if isinstance(latest_windows_ai_runtime, dict) else {},
+        )
 
     c_drive_models = [model for model in top_models if str(model.get("drive", "")).upper() == "C:"]
     usb_models = [model for model in top_models if model.get("on_usb")]
@@ -1794,7 +2770,6 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         "active_runtimes": dict(sorted(active_runtimes.items(), key=lambda item: item[1], reverse=True)),
         "storage_locations": dict(sorted(storage_locations.items(), key=lambda item: item[1], reverse=True)),
         "latest_scan_sources": latest_scan_sources,
-        "benchmarks": latest_benchmarks,
         "mcp_security": latest_mcp_security,
         "preferred_backends": preferred_backends,
         "top_models": top_models,
