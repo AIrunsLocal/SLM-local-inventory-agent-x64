@@ -40,6 +40,27 @@ _BENCHMARK_IS_RUNNING = False
 _BENCHMARK_RESET_BLOCK_UNTIL = 0.0
 
 # ---------------------------------------------------------------------------
+# Scan progress tracker
+# ---------------------------------------------------------------------------
+_SCAN_PROGRESS: dict[str, Any] = {"active": False, "phase": "", "pct": 0, "detail": ""}
+_SCAN_PROGRESS_LOCK = Lock()
+
+
+def _set_scan_progress(phase: str, pct: int, detail: str = "") -> None:
+    with _SCAN_PROGRESS_LOCK:
+        _SCAN_PROGRESS.update(active=True, phase=phase, pct=pct, detail=detail)
+
+
+def _clear_scan_progress() -> None:
+    with _SCAN_PROGRESS_LOCK:
+        _SCAN_PROGRESS.update(active=False, phase="", pct=100, detail="")
+
+
+def get_scan_progress() -> dict[str, Any]:
+    with _SCAN_PROGRESS_LOCK:
+        return dict(_SCAN_PROGRESS)
+
+# ---------------------------------------------------------------------------
 # In-memory snapshot / summary / history cache
 # ---------------------------------------------------------------------------
 _SNAPSHOT_CACHE: dict[str, Any] | None = None
@@ -2808,16 +2829,35 @@ def open_url_for_path(model_path: str | None) -> str | None:
 def collect_snapshot(
     force_mcp_scan: bool = False,
 ) -> dict[str, Any]:
+    _set_scan_progress("Detecting runtimes", 5, "Foundry Local & Windows AI Runtime")
     foundry_local = detect_foundry_local()
     windows_ai_runtime = detect_windows_ai_runtime()
+
+    _set_scan_progress("Mapping USB drives", 12)
     usb_roots = usb_drive_map()
-    models = (
-        discover_foundry_models(usb_roots)
-        + discover_windows_runtime_models(windows_ai_runtime)
-        + discover_ollama_manifests()
-        + discover_model_files(usb_roots)
-    )
+
+    _set_scan_progress("Discovering Foundry models", 20, "Scanning Foundry catalog")
+    foundry_models = discover_foundry_models(usb_roots)
+
+    _set_scan_progress("Discovering WinML models", 35, "Windows AI Runtime models")
+    winml_models = discover_windows_runtime_models(windows_ai_runtime)
+
+    _set_scan_progress("Discovering Ollama models", 45, "Ollama manifests")
+    ollama_models = discover_ollama_manifests()
+
+    _set_scan_progress("Scanning model files", 55, "Walking filesystem for model files")
+    file_models = discover_model_files(usb_roots)
+
+    models = foundry_models + winml_models + ollama_models + file_models
+
+    _set_scan_progress("Detecting acceleration", 75, "NPU / GPU capabilities")
     acceleration = detect_acceleration(foundry_local)
+
+    _set_scan_progress("Running MCP security scan", 82, "Scanning MCP configs" if force_mcp_scan else "Checking MCP cache")
+    mcp_security = scan_mcp_security(force=force_mcp_scan, foundry_local=foundry_local, acceleration=acceleration)
+
+    _set_scan_progress("Gathering process info", 92, "Running processes & scan sources")
+
     return {
         "scan_time": utc_now(),
         "device": {
@@ -2830,7 +2870,7 @@ def collect_snapshot(
         "acceleration": acceleration,
         "foundry_local": foundry_local,
         "windows_ai_runtime": windows_ai_runtime,
-        "mcp_security": scan_mcp_security(force=force_mcp_scan, foundry_local=foundry_local, acceleration=acceleration),
+        "mcp_security": mcp_security,
         "scan_sources": describe_scan_sources(usb_roots),
         "processes": running_processes(),
         "models": sorted(models, key=lambda item: item.get("size_bytes", 0), reverse=True),
@@ -2852,12 +2892,17 @@ def write_snapshot(snapshot: dict[str, Any]) -> Path:
 def collect_and_store(
     force_mcp_scan: bool = False,
 ) -> dict[str, Any]:
-    snapshot = collect_snapshot(force_mcp_scan=force_mcp_scan)
-    snapshot_path = write_snapshot(snapshot)
-    persist_snapshot(DB_PATH, snapshot, snapshot_path)
-    # Atomically refresh the in-memory cache after both writes succeed
-    refresh_snapshot_cache(DB_PATH)
-    return snapshot
+    _set_scan_progress("Starting scan", 0)
+    try:
+        snapshot = collect_snapshot(force_mcp_scan=force_mcp_scan)
+        _set_scan_progress("Saving snapshot", 95, "Writing to disk & database")
+        snapshot_path = write_snapshot(snapshot)
+        persist_snapshot(DB_PATH, snapshot, snapshot_path)
+        _set_scan_progress("Refreshing cache", 98)
+        refresh_snapshot_cache(DB_PATH)
+        return snapshot
+    finally:
+        _clear_scan_progress()
 
 
 def _load_all_snapshots_from_disk() -> list[dict[str, Any]]:

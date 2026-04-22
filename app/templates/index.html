@@ -148,6 +148,28 @@
             from { transform: rotate(0deg); }
             to { transform: rotate(360deg); }
         }
+        .scan-progress {
+            margin-top: 10px;
+            width: 100%;
+        }
+        .scan-progress-track {
+            height: 6px;
+            border-radius: 3px;
+            background: var(--line);
+            overflow: hidden;
+        }
+        .scan-progress-fill {
+            height: 100%;
+            width: 0%;
+            border-radius: 3px;
+            background: linear-gradient(90deg, var(--accent-2), var(--accent-3));
+            transition: width 0.4s ease;
+        }
+        .scan-progress-label {
+            margin-top: 4px;
+            font-size: 0.78rem;
+            color: var(--muted);
+        }
         .grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -578,6 +600,12 @@
                 <button class="button secondary" type="button" onclick="openChatFlyout()">Open chat sidebar</button>
                 <button class="button" id="scan-button" onclick="scanNow()">Run fresh scan</button>
             </div>
+            <div id="scan-progress-bar" class="scan-progress" style="display:none;">
+                <div class="scan-progress-track">
+                    <div class="scan-progress-fill" id="scan-progress-fill"></div>
+                </div>
+                <div class="scan-progress-label" id="scan-progress-label"></div>
+            </div>
         </div>
 
         <div class="grid">
@@ -653,6 +681,12 @@
                     <div class="chat-actions">
                         <button class="button" id="mcp-scan-button" onclick="runMcpScan()">Run MCP Scan</button>
                         <span id="mcp-scan-status" class="muted">Refreshes MCP configs and security findings.</span>
+                    </div>
+                    <div id="mcp-scan-progress-bar" class="scan-progress" style="display:none;">
+                        <div class="scan-progress-track">
+                            <div class="scan-progress-fill" id="mcp-scan-progress-fill"></div>
+                        </div>
+                        <div class="scan-progress-label" id="mcp-scan-progress-label"></div>
                     </div>
                     <div class="stack-list">
                         <div class="kv clickable" onclick="showMcpDetails()">
@@ -1067,20 +1101,58 @@
             }
         });
 
+        function startProgressPoll(fillId, labelId, barId) {
+            const fill = document.getElementById(fillId);
+            const label = document.getElementById(labelId);
+            const bar = document.getElementById(barId);
+            bar.style.display = "block";
+            fill.style.width = "0%";
+            label.textContent = "Starting...";
+            const interval = setInterval(async () => {
+                try {
+                    const r = await fetch("/api/scan-progress");
+                    if (!r.ok) return;
+                    const p = await r.json();
+                    fill.style.width = Math.min(p.pct || 0, 100) + "%";
+                    label.textContent = p.phase + (p.detail ? " — " + p.detail : "");
+                    if (!p.active) {
+                        clearInterval(interval);
+                        fill.style.width = "100%";
+                        label.textContent = "Complete";
+                    }
+                } catch {}
+            }, 800);
+            return interval;
+        }
+
+        function stopProgressPoll(interval, fillId, labelId, barId) {
+            clearInterval(interval);
+            const fill = document.getElementById(fillId);
+            const label = document.getElementById(labelId);
+            fill.style.width = "100%";
+            label.textContent = "Complete";
+            setTimeout(() => { document.getElementById(barId).style.display = "none"; }, 1500);
+        }
+
         async function scanNow() {
             const button = document.getElementById("scan-button");
             const originalText = button.textContent;
             button.disabled = true;
             button.classList.add("loading");
             button.textContent = "Scanning...";
+            const poll = startProgressPoll("scan-progress-fill", "scan-progress-label", "scan-progress-bar");
 
             try {
                 const response = await fetch("/api/scan", { method: "POST" });
+                stopProgressPoll(poll, "scan-progress-fill", "scan-progress-label", "scan-progress-bar");
                 if (response.ok) {
                     button.textContent = "Scan complete";
                     window.location.reload();
                     return;
                 }
+                button.textContent = "Scan failed";
+            } catch {
+                stopProgressPoll(poll, "scan-progress-fill", "scan-progress-label", "scan-progress-bar");
                 button.textContent = "Scan failed";
             } finally {
                 setTimeout(() => {
@@ -1099,9 +1171,11 @@
             button.classList.add("loading");
             button.textContent = "Scanning...";
             status.textContent = "Running MCP Scan across discovered configs...";
+            const poll = startProgressPoll("mcp-scan-progress-fill", "mcp-scan-progress-label", "mcp-scan-progress-bar");
 
             try {
                 const response = await fetch("/api/scan", { method: "POST" });
+                stopProgressPoll(poll, "mcp-scan-progress-fill", "mcp-scan-progress-label", "mcp-scan-progress-bar");
                 if (response.ok) {
                     status.textContent = "MCP Scan complete. Refreshing results...";
                     button.textContent = "Scan complete";
@@ -1111,6 +1185,7 @@
                 status.textContent = "MCP Scan failed.";
                 button.textContent = "Scan failed";
             } catch (error) {
+                stopProgressPoll(poll, "mcp-scan-progress-fill", "mcp-scan-progress-label", "mcp-scan-progress-bar");
                 status.textContent = error?.message || "MCP Scan failed.";
                 button.textContent = "Scan failed";
             } finally {

@@ -18,6 +18,7 @@ from .collector import (
     detect_foundry_local,
     ensure_data_dirs,
     get_live_npu_monitor,
+    get_scan_progress,
     get_snapshot_cache,
     refresh_snapshot_cache,
     write_snapshot,
@@ -86,6 +87,11 @@ def api_scan() -> dict[str, Any]:
         "summary": cache["summary"],
         "history": cache["history"],
     }
+
+
+@app.get("/api/scan-progress")
+def api_scan_progress() -> dict[str, Any]:
+    return get_scan_progress()
 
 
 @app.post("/api/device-snapshot")
