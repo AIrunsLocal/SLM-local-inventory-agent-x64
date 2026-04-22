@@ -61,6 +61,24 @@ def get_scan_progress() -> dict[str, Any]:
         return dict(_SCAN_PROGRESS)
 
 # ---------------------------------------------------------------------------
+# NPU access counter (last 24 h)
+# ---------------------------------------------------------------------------
+_NPU_ACCESS_LOG: deque[float] = deque(maxlen=5000)
+_NPU_ACCESS_LOG_LOCK = Lock()
+_NPU_24H = 86400.0
+
+
+def record_npu_access() -> None:
+    with _NPU_ACCESS_LOG_LOCK:
+        _NPU_ACCESS_LOG.append(perf_counter())
+
+
+def get_npu_access_count_24h() -> int:
+    cutoff = perf_counter() - _NPU_24H
+    with _NPU_ACCESS_LOG_LOCK:
+        return sum(1 for t in _NPU_ACCESS_LOG if t >= cutoff)
+
+# ---------------------------------------------------------------------------
 # In-memory snapshot / summary / history cache
 # ---------------------------------------------------------------------------
 _SNAPSHOT_CACHE: dict[str, Any] | None = None
@@ -635,6 +653,8 @@ def npu_quick_inference(
         ) or None
     except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
         return None
+    finally:
+        record_npu_access()
 
 
 def choose_benchmark_models(

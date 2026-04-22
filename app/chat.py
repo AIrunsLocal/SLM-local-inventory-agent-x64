@@ -7,6 +7,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .collector import record_npu_access
+
 
 STOP_WORDS = {
     "the",
@@ -318,6 +320,7 @@ def _npu_rank_models(
 
     try:
         result = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
+        record_npu_access()
         content = (
             result.get("choices", [{}])[0]
             .get("message", {})
@@ -523,6 +526,8 @@ def answer_inventory_question(
 
     try:
         result = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
+        if "npu" in model.lower():
+            record_npu_access()
         answer = (
             result.get("choices", [{}])[0]
             .get("message", {})

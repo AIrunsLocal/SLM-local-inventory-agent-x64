@@ -18,6 +18,7 @@ from .collector import (
     detect_foundry_local,
     ensure_data_dirs,
     get_live_npu_monitor,
+    get_npu_access_count_24h,
     get_scan_progress,
     get_snapshot_cache,
     refresh_snapshot_cache,
@@ -50,6 +51,7 @@ def dashboard(request: Request) -> HTMLResponse:
             "latest": cache["latest"],
             "snapshots": cache["snapshots"],
             "history": cache["history"],
+            "npu_access_24h": get_npu_access_count_24h(),
         },
     )
 

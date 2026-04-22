@@ -697,7 +697,11 @@
                     {% endif %}
                 {% endif %}
             </div>
-            <div class="card"></div>
+            <div class="card">
+                <h2>NPU Activity</h2>
+                <div class="metric">{{ npu_access_24h }}</div>
+                <div class="muted">NPU calls in the last 24 hours</div>
+            </div>
             <div class="card">
                 <h2>MCP Scan</h2>
                 {% if summary.mcp_security and summary.mcp_security.available %}
