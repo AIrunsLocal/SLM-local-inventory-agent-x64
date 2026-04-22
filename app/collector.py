@@ -2550,6 +2550,8 @@ _NPU_PROCESS_INDICATORS = {
     "openvino", "intel_npu", "onnxruntime_providers_npu",
     "foundrylocal", "inference.service.agent", "npucompanion", "npuservice",
     "npu_plugin", "openvino_intel_npu",
+    "aidevgallery", "phi silica", "silica", "microsoft.ai",
+    "windows.ai", "winml", "aitk", "coreai",
 }
 
 _NPU_PROCESS_EXCLUSIONS = {
@@ -2559,6 +2561,13 @@ _NPU_PROCESS_EXCLUSIONS = {
 
 _NPU_FRIENDLY_NAMES: dict[str, str] = {
     "inference.service.agent": "Foundry Local (Inference)",
+    "aidevgallery": "AI Dev Gallery",
+    "silica": "Phi Silica (Windows AI)",
+    "microsoft.ai": "Windows AI Runtime",
+    "windows.ai": "Windows AI Runtime",
+    "winml": "Windows ML Runtime",
+    "aitk": "AI Toolkit",
+    "coreai": "Windows Core AI",
     "openvino": "OpenVINO Runtime",
     "foundrylocal": "Foundry Local",
     "foundry.exe": "Foundry Local",
