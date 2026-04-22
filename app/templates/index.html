@@ -671,7 +671,7 @@
 
         <div class="grid">
             <div class="card">
-                <h2>Acceleration status</h2>
+                <h2>PC Model Info</h2>
                 {% if latest %}
                     {% if latest.acceleration.copilot_pc_type %}
                         <div><strong>{{ latest.acceleration.copilot_pc_type }}</strong></div>
@@ -680,18 +680,9 @@
                     {% if latest.acceleration.processor_name %}
                         <div class="muted">{{ latest.acceleration.processor_name }}</div>
                     {% endif %}
-                    {% if latest.acceleration.npu_available %}
-                        <p class="note">NPU detected on this Copilot+ PC.</p>
-                        {% if latest.acceleration.npu_hardware %}
-                            <div>{{ latest.acceleration.npu_hardware | join(", ") }}</div>
-                        {% endif %}
-                    {% endif %}
                     {% for provider in latest.acceleration.onnx_providers %}
                         <span class="pill">{{ provider }}</span>
                     {% endfor %}
-                    {% if not latest.acceleration.npu_hardware %}
-                        <p class="muted">No explicit NPU device was detected from Windows hardware inventory yet.</p>
-                    {% endif %}
                 {% endif %}
             </div>
             <div class="card">
