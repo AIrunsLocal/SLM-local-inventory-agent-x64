@@ -63,20 +63,46 @@ def get_scan_progress() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # NPU access counter (last 24 h)
 # ---------------------------------------------------------------------------
-_NPU_ACCESS_LOG: deque[float] = deque(maxlen=5000)
+_NPU_ACCESS_LOG: deque[tuple[float, str, float]] = deque(maxlen=5000)  # (timestamp, call_type, latency_ms)
 _NPU_ACCESS_LOG_LOCK = Lock()
 _NPU_24H = 86400.0
 
 
-def record_npu_access() -> None:
+def record_npu_access(call_type: str = "inference", latency_ms: float = 0.0) -> None:
     with _NPU_ACCESS_LOG_LOCK:
-        _NPU_ACCESS_LOG.append(perf_counter())
+        _NPU_ACCESS_LOG.append((perf_counter(), call_type, latency_ms))
 
 
 def get_npu_access_count_24h() -> int:
     cutoff = perf_counter() - _NPU_24H
     with _NPU_ACCESS_LOG_LOCK:
-        return sum(1 for t in _NPU_ACCESS_LOG if t >= cutoff)
+        return sum(1 for t, _, _ in _NPU_ACCESS_LOG if t >= cutoff)
+
+
+def get_npu_activity_details() -> dict[str, Any]:
+    cutoff = perf_counter() - _NPU_24H
+    now = perf_counter()
+    with _NPU_ACCESS_LOG_LOCK:
+        recent = [(t, ct, lat) for t, ct, lat in _NPU_ACCESS_LOG if t >= cutoff]
+
+    total = len(recent)
+    by_type: dict[str, int] = {}
+    latencies: list[float] = []
+    for _, ct, lat in recent:
+        by_type[ct] = by_type.get(ct, 0) + 1
+        if lat > 0:
+            latencies.append(lat)
+
+    last_call_ago = round(now - recent[-1][0], 1) if recent else None
+
+    return {
+        "total": total,
+        "by_type": by_type,
+        "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else 0,
+        "min_latency_ms": round(min(latencies)) if latencies else 0,
+        "max_latency_ms": round(max(latencies)) if latencies else 0,
+        "last_call_seconds_ago": last_call_ago,
+    }
 
 # ---------------------------------------------------------------------------
 # In-memory snapshot / summary / history cache
@@ -625,6 +651,7 @@ def npu_quick_inference(
     user_prompt: str,
     max_tokens: int = 120,
     timeout: float = 30,
+    call_type: str = "enrichment",
 ) -> str | None:
     """One-shot NPU inference via Foundry Local.  Returns None when unavailable."""
     endpoint, model_id = resolve_npu_model(foundry_local)
@@ -641,10 +668,13 @@ def npu_quick_inference(
             {"role": "user", "content": user_prompt},
         ],
     }
+    t0 = perf_counter()
     try:
         result = fetch_json(
             f"{endpoint.rstrip('/')}/v1/chat/completions", payload, timeout=timeout,
         )
+        latency = (perf_counter() - t0) * 1000
+        record_npu_access(call_type, latency)
         return (
             result.get("choices", [{}])[0]
             .get("message", {})
@@ -653,8 +683,6 @@ def npu_quick_inference(
         ) or None
     except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
         return None
-    finally:
-        record_npu_access()
 
 
 def choose_benchmark_models(

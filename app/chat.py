@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -319,8 +319,10 @@ def _npu_rank_models(
     }
 
     try:
+        t0 = perf_counter()
         result = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
-        record_npu_access()
+        latency = (perf_counter() - t0) * 1000
+        record_npu_access("ranking", latency)
         content = (
             result.get("choices", [{}])[0]
             .get("message", {})
@@ -525,9 +527,11 @@ def answer_inventory_question(
     }
 
     try:
+        t0 = perf_counter()
         result = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
+        latency = (perf_counter() - t0) * 1000
         if "npu" in model.lower():
-            record_npu_access()
+            record_npu_access("chat", latency)
         answer = (
             result.get("choices", [{}])[0]
             .get("message", {})

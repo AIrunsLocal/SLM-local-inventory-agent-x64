@@ -697,10 +697,11 @@
                     {% endif %}
                 {% endif %}
             </div>
-            <div class="card">
+            <div class="card summary-clickable" onclick="showNpuDetails()">
                 <h2>NPU Activity</h2>
                 <div class="metric">{{ npu_access_24h }}</div>
                 <div class="muted">NPU calls in the last 24 hours</div>
+                <div class="mini-label">Click for details</div>
             </div>
             <div class="card">
                 <h2>MCP Scan</h2>
@@ -765,6 +766,65 @@
             {% else %}
                 <div class="muted">No scan roots available yet.</div>
             {% endif %}
+        </div>
+
+        <div class="card section" id="npu-detail-anchor">
+            <button class="card-header-button" id="npu-details-toggle" type="button" aria-expanded="false" onclick="toggleSection('npu-details-body', this)">
+                <h2>NPU Activity details</h2>
+                <span class="chevron">▾</span>
+            </button>
+            <div id="npu-details-body" class="collapsible-body collapsed">
+                {% if npu_details.total > 0 %}
+                    <div class="grid" style="margin-bottom:12px;">
+                        <div class="card">
+                            <h2>Calls by type</h2>
+                            <div class="stack-list">
+                                {% for call_type, count in npu_details.by_type.items() %}
+                                <div class="kv">
+                                    <div>{{ call_type | capitalize }}</div>
+                                    <div><strong>{{ count }}</strong></div>
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        <div class="card">
+                            <h2>Latency</h2>
+                            <div class="stack-list">
+                                <div class="kv">
+                                    <div class="muted">Average</div>
+                                    <div><strong>{{ npu_details.avg_latency_ms }}</strong> ms</div>
+                                </div>
+                                <div class="kv">
+                                    <div class="muted">Min</div>
+                                    <div><strong>{{ npu_details.min_latency_ms }}</strong> ms</div>
+                                </div>
+                                <div class="kv">
+                                    <div class="muted">Max</div>
+                                    <div><strong>{{ npu_details.max_latency_ms }}</strong> ms</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card">
+                            <h2>Last call</h2>
+                            {% if npu_details.last_call_seconds_ago is not none %}
+                                {% set secs = npu_details.last_call_seconds_ago | int %}
+                                {% if secs < 60 %}
+                                    <div class="metric">{{ secs }}s</div>
+                                {% elif secs < 3600 %}
+                                    <div class="metric">{{ (secs // 60) }}m</div>
+                                {% else %}
+                                    <div class="metric">{{ (secs // 3600) }}h {{ ((secs % 3600) // 60) }}m</div>
+                                {% endif %}
+                                <div class="muted">ago</div>
+                            {% else %}
+                                <div class="muted">No recent calls</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                {% else %}
+                    <div class="muted" style="padding:12px;">No NPU calls recorded yet. Use the chat or run a scan to generate NPU activity.</div>
+                {% endif %}
+            </div>
         </div>
 
         <div class="card section" id="mcp-detail-anchor">
@@ -990,6 +1050,18 @@
                 document.getElementById(`panel-${name}`).classList.toggle("active", name === panelName);
                 document.getElementById(`bubble-${name}`).classList.toggle("active", name === panelName);
             }
+        }
+
+        function showNpuDetails() {
+            const section = document.getElementById("npu-details-body");
+            if (section) {
+                section.classList.remove("collapsed");
+            }
+            const toggle = document.getElementById("npu-details-toggle");
+            if (toggle) {
+                toggle.setAttribute("aria-expanded", "true");
+            }
+            document.getElementById("npu-detail-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }
 
         function showMcpDetails() {

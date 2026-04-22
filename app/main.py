@@ -19,6 +19,7 @@ from .collector import (
     ensure_data_dirs,
     get_live_npu_monitor,
     get_npu_access_count_24h,
+    get_npu_activity_details,
     get_scan_progress,
     get_snapshot_cache,
     refresh_snapshot_cache,
@@ -52,6 +53,7 @@ def dashboard(request: Request) -> HTMLResponse:
             "snapshots": cache["snapshots"],
             "history": cache["history"],
             "npu_access_24h": get_npu_access_count_24h(),
+            "npu_details": get_npu_activity_details(),
         },
     )
 
