@@ -425,6 +425,10 @@ def normalize_mcp_security_report(report: dict[str, Any]) -> dict[str, Any]:
         report["analysis_model"] = display_model_name(raw_model_name)
     report["analysis_note"] = normalize_model_note(report.get("analysis_note"), raw_model_name)
 
+    # Ensure CRITICAL is present in top-level risk_counts
+    if isinstance(report.get("risk_counts"), dict) and "CRITICAL" not in report["risk_counts"]:
+        report["risk_counts"] = {"CRITICAL": 0, **report["risk_counts"]}
+
     for item in report.get("config_results", []):
         if not isinstance(item, dict):
             continue
@@ -432,6 +436,14 @@ def normalize_mcp_security_report(report: dict[str, Any]) -> dict[str, Any]:
         if item_raw_model_name:
             item["analysis_model"] = display_model_name(item_raw_model_name)
         item["analysis_note"] = normalize_model_note(item.get("analysis_note"), item_raw_model_name)
+        # Ensure CRITICAL is present in per-config risk_counts
+        if isinstance(item.get("risk_counts"), dict) and "CRITICAL" not in item["risk_counts"]:
+            item["risk_counts"] = {"CRITICAL": 0, **item["risk_counts"]}
+
+    # Ensure threat_category exists on all findings
+    for finding in report.get("findings", []):
+        if isinstance(finding, dict) and "threat_category" not in finding:
+            finding["threat_category"] = "Policy Violation"
 
     return report
 
@@ -1921,6 +1933,7 @@ def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_p
     env_blob = json.dumps(server_config.get("env", {}), ensure_ascii=False)
 
     shell_commands = {"powershell", "pwsh", "cmd", "bash", "sh"}
+    container_commands = {"docker", "podman"}
     command_name = Path(command).name.lower().replace(".exe", "")
 
     if not command and not url:
@@ -1930,6 +1943,7 @@ def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_p
                 "tool": "server-definition",
                 "issue": "Server is missing both a command and a URL target.",
                 "risk": "MEDIUM",
+                "threat_category": "Policy Violation",
                 "config_path": str(config_path),
             }
         )
@@ -1941,6 +1955,7 @@ def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_p
                 "tool": command_name,
                 "issue": "Shell-based execution increases the attack surface for this MCP server.",
                 "risk": "HIGH",
+                "threat_category": "Tool Misuse",
                 "config_path": str(config_path),
             }
         )
@@ -1951,7 +1966,8 @@ def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_p
                 "server": server_name,
                 "tool": command_name or "command-args",
                 "issue": "Potentially destructive or obfuscated shell arguments were detected.",
-                "risk": "HIGH",
+                "risk": "CRITICAL",
+                "threat_category": "Prompt Injection",
                 "config_path": str(config_path),
             }
         )
@@ -1963,6 +1979,7 @@ def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_p
                 "tool": command_name or "remote-access",
                 "issue": "Remote network access is configured and should be explicitly trusted.",
                 "risk": "MEDIUM",
+                "threat_category": "Context Exfiltration",
                 "config_path": str(config_path),
             }
         )
@@ -1974,6 +1991,59 @@ def analyze_mcp_server(server_name: str, server_config: dict[str, Any], config_p
                 "tool": command_name or "environment",
                 "issue": "Credential-like environment values are referenced by this server.",
                 "risk": "LOW",
+                "threat_category": "Policy Violation",
+                "config_path": str(config_path),
+            }
+        )
+
+    # File system write access detection
+    if re.search(r"(?i)\b(write|create|mkdir|new-item|set-content|out-file|add-content)\b", args):
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name or "command-args",
+                "issue": "Arguments indicate file system write access, which may allow unintended modifications.",
+                "risk": "MEDIUM",
+                "threat_category": "Tool Misuse",
+                "config_path": str(config_path),
+            }
+        )
+
+    # Wildcard/glob patterns in args
+    if re.search(r"(?<!\w)\*{1,2}(?!\w)", args):
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name or "command-args",
+                "issue": "Wildcard or glob patterns in arguments may cause unintended broad file selection.",
+                "risk": "LOW",
+                "threat_category": "Tool Misuse",
+                "config_path": str(config_path),
+            }
+        )
+
+    # Stdin/pipe redirection detection
+    if re.search(r"[|]|>>?|<", args):
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name or "command-args",
+                "issue": "Pipe or redirection operators in arguments may enable injection or data exfiltration.",
+                "risk": "HIGH",
+                "threat_category": "Prompt Injection",
+                "config_path": str(config_path),
+            }
+        )
+
+    # Docker/container execution detection
+    if command_name in container_commands:
+        findings.append(
+            {
+                "server": server_name,
+                "tool": command_name,
+                "issue": "Container-based execution via Docker/Podman may expose host resources if misconfigured.",
+                "risk": "MEDIUM",
+                "threat_category": "Tool Misuse",
                 "config_path": str(config_path),
             }
         )
@@ -1986,7 +2056,7 @@ def scan_mcp_config_local(config_path: Path, foundry_local: dict[str, Any] | Non
         "config_path": str(config_path),
         "servers_found": 0,
         "findings_total": 0,
-        "risk_counts": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
+        "risk_counts": {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0},
         "findings": [],
         "status": "ok",
         "status_message": "",
@@ -2079,9 +2149,9 @@ def scan_mcp_security(
         "configs_scanned": 0,
         "servers_found": 0,
         "findings_total": 0,
-        "risk_counts": {"HIGH": 0, "MEDIUM": 0, "LOW": 0},
+        "risk_counts": {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0},
         "findings": [],
-        "candidate_paths": [str(path) for path in configs],
+        "candidate_paths":[str(path) for path in configs],
         "config_results": [],
         "last_scan": utc_now(),
         "status_message": "",
