@@ -684,13 +684,16 @@
                         <span class="pill">{{ provider }}</span>
                     {% endfor %}
                     {% if latest.foundry_local and latest.foundry_local.installed %}
-                        <div style="margin-top:10px;">
-                            <strong>Foundry Local</strong>
+                        <div style="margin-top:20px;">
+                            <h2 style="margin:0 0 4px 0;">Foundry Local</h2>
                             <span class="pill">INSTALLED</span>
                         </div>
                         <div class="muted path">{{ latest.foundry_local.service_endpoint or "not running" }}</div>
                     {% else %}
-                        <div style="margin-top:10px;" class="muted">Foundry Local not detected.</div>
+                        <div style="margin-top:20px;">
+                            <h2 style="margin:0 0 4px 0;">Foundry Local</h2>
+                            <div class="muted">Not detected.</div>
+                        </div>
                     {% endif %}
                 {% endif %}
             </div>
