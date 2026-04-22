@@ -488,6 +488,7 @@ def answer_inventory_question(
     latest: dict[str, Any],
     summary: dict[str, Any],
     history: list[dict[str, Any]],
+    chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     direct = direct_inventory_answer(question, latest, summary)
     if direct is not None:
@@ -506,31 +507,47 @@ def answer_inventory_question(
         question, latest, summary, history,
         npu_endpoint=endpoint, npu_model=model,
     )
+    # Build messages with conversation history
+    prior_turns = chat_history or []
+    # Keep last 10 turns to stay within context limits
+    prior_turns = prior_turns[-10:]
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the AI assistant for Model Inventory Agent, a local dashboard that discovers "
+                "and inventories AI/ML models on a Windows Copilot+ PC. The dashboard tracks models from "
+                "Foundry Local, Ollama, LM Studio, Hugging Face cache, Windows AI Runtime, and loose "
+                "model files on the C: drive. It monitors NPU (Neural Processing Unit) activity including "
+                "which apps use the NPU and for how long, scans local MCP server configurations for "
+                "security findings, and shows device info including Foundry Local status. "
+                "All inference runs locally via Foundry Local's NPU-accelerated models. "
+                "Answer only using the provided inventory context. "
+                "If the answer is not supported by the context, say so plainly. Be concise and practical."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Inventory context:\n{context}",
+        },
+        {
+            "role": "assistant",
+            "content": "I have the current inventory context. How can I help?",
+        },
+    ]
+    for turn in prior_turns:
+        role = turn.get("role", "")
+        content = turn.get("content", "")
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": question})
+
     payload = {
         "model": model,
         "temperature": 0.2,
         "max_tokens": 400,
         "stream": False,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are the AI assistant for Model Inventory Agent, a local dashboard that discovers "
-                    "and inventories AI/ML models on a Windows Copilot+ PC. The dashboard tracks models from "
-                    "Foundry Local, Ollama, LM Studio, Hugging Face cache, Windows AI Runtime, and loose "
-                    "model files on the C: drive. It monitors NPU (Neural Processing Unit) activity including "
-                    "which apps use the NPU and for how long, scans local MCP server configurations for "
-                    "security findings, and shows device info including Foundry Local status. "
-                    "All inference runs locally via Foundry Local's NPU-accelerated models. "
-                    "Answer only using the provided inventory context. "
-                    "If the answer is not supported by the context, say so plainly. Be concise and practical."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Context:\n{context}\n\nQuestion: {question}",
-            },
-        ],
+        "messages": messages,
     }
 
     try:

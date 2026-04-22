@@ -114,14 +114,16 @@ def ingest_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.post("/api/chat")
-def api_chat(payload: dict[str, str]) -> dict[str, Any]:
+def api_chat(payload: dict[str, Any]) -> dict[str, Any]:
     question = (payload.get("question") or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")
 
+    chat_history = payload.get("history") or []
     cache = get_snapshot_cache(DB_PATH)
     return answer_inventory_question(
         question, cache["latest"], cache["summary"], cache["history"],
+        chat_history=chat_history,
     )
 
 

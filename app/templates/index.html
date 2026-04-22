@@ -1132,6 +1132,8 @@
             setChatFlyoutOpen(!panel?.classList.contains("open"));
         }
 
+        let chatHistory = [];
+
         async function askInventoryQuestion() {
             const input = document.getElementById("chat-question");
             const status = document.getElementById("chat-status");
@@ -1154,7 +1156,7 @@
                 const response = await fetch("/api/chat", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ question })
+                    body: JSON.stringify({ question, history: chatHistory })
                 });
                 const data = await response.json();
 
@@ -1166,17 +1168,23 @@
                     ? `${data.backend} via ${data.model}`
                     : `${data.backend} summary mode`;
 
+                const reply = data.answer || "No answer returned.";
+                chatHistory.push({ role: "user", content: question });
+                chatHistory.push({ role: "assistant", content: reply });
+
                 status.textContent = `Powered by ${poweredBy}`;
-                answer.textContent = data.answer || "No answer returned.";
+                answer.textContent = reply;
             } catch (error) {
                 status.textContent = "Local chat is unavailable right now.";
                 answer.textContent = error.message || "Chat request failed.";
             } finally {
                 button.disabled = false;
+                input.value = "";
             }
         }
 
         function resetChat() {
+            chatHistory = [];
             document.getElementById("chat-question").value = "";
             document.getElementById("chat-status").textContent = "Uses your local Foundry/NPU path when available.";
             const answer = document.getElementById("chat-answer");
