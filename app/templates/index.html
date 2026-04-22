@@ -964,7 +964,7 @@
         </div>
         <div class="chat-flyout-body">
             <div class="muted">Try: "How many Foundry Local models are installed?" or "Do I have any risky MCP servers?"</div>
-            <textarea id="chat-question" class="chat-box" placeholder="Example: Which models are on the USB drive, and which one is the largest?"></textarea>
+            <textarea id="chat-question" class="chat-box" placeholder="Ask about your local AI models, NPU activity, or MCP servers..." onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();askInventoryQuestion();}"></textarea>
             <div class="chat-actions">
                 <button class="button" id="chat-send" onclick="askInventoryQuestion()">Ask</button>
                 <button class="button" type="button" onclick="resetChat()">Reset</button>
