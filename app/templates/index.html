@@ -703,14 +703,6 @@
                             <div class="muted">Service endpoint</div>
                             <div class="path">{{ latest.foundry_local.service_endpoint or "not running" }}</div>
                         </div>
-                        <div class="kv">
-                            <span class="pill">{{ "READY" if latest.foundry_local.provider_ready else "NOT READY" }}</span>
-                            <div>{{ latest.foundry_local.provider_name or "Provider unknown" }}</div>
-                        </div>
-                        <div class="kv">
-                            <div class="muted">Catalog models</div>
-                            <div><strong>{{ latest.foundry_local.catalog_model_count }}</strong></div>
-                        </div>
                     </div>
                 {% else %}
                     <div class="muted">Foundry Local not detected.</div>
