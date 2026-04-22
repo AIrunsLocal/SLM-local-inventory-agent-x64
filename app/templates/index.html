@@ -711,10 +711,10 @@
                 <div class="mini-label">Click for details</div>
             </div>
             <div class="card">
-                <h2>MCP Scan</h2>
+                <h2>Local MCP Servers</h2>
                 {% if summary.mcp_security and summary.mcp_security.available %}
                     <div class="chat-actions">
-                        <button class="button" id="mcp-scan-button" onclick="runMcpScan()">Run MCP Scan</button>
+                        <button class="button" id="mcp-scan-button" onclick="runMcpScan()">Scan</button>
                         <span id="mcp-scan-status" class="muted"></span>
                     </div>
                     <div class="stack-list">
@@ -731,7 +731,7 @@
                         </div>
                     </div>
                 {% else %}
-                    <div class="muted">MCP Scan is unavailable on this system.</div>
+                    <div class="muted">Local MCP Servers scan is unavailable on this system.</div>
                 {% endif %}
             </div>
             <div class="card">
@@ -1262,23 +1262,23 @@
             button.disabled = true;
             button.classList.add("loading");
             button.textContent = "Scanning...";
-            status.textContent = "Running MCP Scan across discovered configs...";
+            status.textContent = "Scanning local MCP servers...";
             const poll = startProgressPoll("scan-progress-fill", "scan-progress-label", "scan-progress-bar");
 
             try {
                 const response = await fetch("/api/scan", { method: "POST" });
                 stopProgressPoll(poll, "scan-progress-fill", "scan-progress-label", "scan-progress-bar");
                 if (response.ok) {
-                    status.textContent = "MCP Scan complete. Refreshing results...";
+                    status.textContent = "Scan complete. Refreshing results...";
                     button.textContent = "Scan complete";
                     window.location.reload();
                     return;
                 }
-                status.textContent = "MCP Scan failed.";
+                status.textContent = "Scan failed.";
                 button.textContent = "Scan failed";
             } catch (error) {
                 stopProgressPoll(poll, "scan-progress-fill", "scan-progress-label", "scan-progress-bar");
-                status.textContent = error?.message || "MCP Scan failed.";
+                status.textContent = error?.message || "Scan failed.";
                 button.textContent = "Scan failed";
             } finally {
                 setTimeout(() => {
