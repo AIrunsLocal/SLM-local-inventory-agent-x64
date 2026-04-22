@@ -114,7 +114,8 @@ def ingest_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.post("/api/chat")
-def api_chat(payload: dict[str, Any]) -> dict[str, Any]:
+async def api_chat(request: Request) -> dict[str, Any]:
+    payload = await request.json()
     question = (payload.get("question") or "").strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")

@@ -1176,7 +1176,7 @@
                 answer.textContent = reply;
             } catch (error) {
                 status.textContent = "Local chat is unavailable right now.";
-                answer.textContent = error.message || "Chat request failed.";
+                answer.textContent = (typeof error === "string") ? error : (error?.message || "Chat request failed.");
             } finally {
                 button.disabled = false;
                 input.value = "";
