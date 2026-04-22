@@ -617,7 +617,6 @@
                 <td data-sort-value="{{ model.size_bytes or 0 }}">{{ "%.2f"|format((model.size_bytes or 0) / (1024**3)) }} GB</td>
                 <td>
                     {{ model.location or "Unknown" }}
-                    {% if model.on_usb %}<span class="pill">USB</span>{% endif %}
                 </td>
                 <td>{{ model.used_by_app or "Unknown" }}</td>
                 <td class="path">{{ model.path }}</td>
@@ -698,12 +697,16 @@
                     {% endif %}
                 {% endif %}
             </div>
-            <div class="card summary-clickable" onclick="showNpuDetails()">
-                <h2>NPU Activity</h2>
-                <div class="metric">{{ npu_access_24h }}</div>
+            <div class="card summary-clickable" onclick="showNpuDetails()" id="npu-activity-card">
+                <h2>NPU Activity
+                    <button class="button" style="float:right;font-size:0.75rem;padding:4px 10px;" onclick="event.stopPropagation(); refreshNpuActivity();" id="npu-refresh-btn">Refresh</button>
+                </h2>
+                <div class="metric" id="npu-count-metric">{{ npu_access_24h }}</div>
                 <div class="muted">NPU calls in the last 24 hours</div>
                 {% if npu_details.system_npu_processes %}
-                    <div class="muted">{{ npu_details.system_npu_processes | length }} active NPU process{{ 'es' if npu_details.system_npu_processes | length != 1 else '' }}</div>
+                    <div class="muted" id="npu-proc-count">{{ npu_details.system_npu_processes | length }} active NPU process{{ 'es' if npu_details.system_npu_processes | length != 1 else '' }}</div>
+                {% else %}
+                    <div class="muted" id="npu-proc-count"></div>
                 {% endif %}
                 <div class="mini-label">Click for details</div>
             </div>
@@ -901,24 +904,11 @@
             <div id="discovered-models-body" class="collapsible-body collapsed">
                 <div class="muted">Click a model name to open its folder. Click Model, Runtime, Format, or Size to sort.</div>
                 {% if summary.top_models %}
-                    <div class="bubble-row">
-                        <button class="bubble active" id="bubble-c-drive" onclick="showDrivePanel('c-drive')">C Drive ({{ summary.c_drive_models|length }})</button>
-                        <button class="bubble" id="bubble-usb-drives" onclick="showDrivePanel('usb-drives')">USB Drives ({{ summary.usb_models|length }})</button>
-                    </div>
-
                     <div class="drive-panel active" id="panel-c-drive">
                         {% if summary.c_drive_models %}
                             {{ render_models_table(summary.c_drive_models, "c-models-table") }}
                         {% else %}
                             <div class="muted">No C:\ models found.</div>
-                        {% endif %}
-                    </div>
-
-                    <div class="drive-panel" id="panel-usb-drives">
-                        {% if summary.usb_models %}
-                            {{ render_models_table(summary.usb_models, "usb-models-table") }}
-                        {% else %}
-                            <div class="muted">No USB-hosted models found.</div>
                         {% endif %}
                     </div>
                 {% else %}
@@ -1058,6 +1048,47 @@
             for (const name of panels) {
                 document.getElementById(`panel-${name}`).classList.toggle("active", name === panelName);
                 document.getElementById(`bubble-${name}`).classList.toggle("active", name === panelName);
+            }
+        }
+
+        async function refreshNpuActivity() {
+            const btn = document.getElementById("npu-refresh-btn");
+            btn.disabled = true;
+            btn.textContent = "Refreshing...";
+            try {
+                const resp = await fetch("/api/npu-activity");
+                if (!resp.ok) throw new Error("Failed");
+                const data = await resp.json();
+
+                document.getElementById("npu-count-metric").textContent = data.total;
+
+                const procEl = document.getElementById("npu-proc-count");
+                const n = (data.system_npu_processes || []).length;
+                procEl.textContent = n ? `${n} active NPU process${n !== 1 ? "es" : ""}` : "";
+
+                // Rebuild the details panel apps table
+                const body = document.getElementById("npu-details-body");
+                if (body && data.total > 0) {
+                    let html = `<div style="padding:8px 0 4px 0;"><strong>Total NPU usage:</strong> ${data.total_usage_display} <span class="muted" style="margin-left:8px;">(${data.total} calls)</span></div>`;
+                    html += `<table style="margin-bottom:16px;"><thead><tr><th>Application</th><th>Calls</th><th>Total NPU time</th><th>Avg latency</th><th>Last used</th></tr></thead><tbody>`;
+                    for (const app of data.apps) {
+                        html += `<tr><td>${app.name}</td><td>${app.calls}</td><td>${app.total_time_display}</td><td>${app.avg_latency_ms} ms</td><td>${app.last_used}</td></tr>`;
+                    }
+                    html += `</tbody></table>`;
+                    if (data.system_npu_processes && data.system_npu_processes.length) {
+                        html += `<h3 style="margin:16px 0 8px 0;">System-wide NPU processes</h3><table><thead><tr><th>Process</th><th>PID</th><th>Memory</th><th>Running since</th></tr></thead><tbody>`;
+                        for (const proc of data.system_npu_processes) {
+                            html += `<tr><td>${proc.name}</td><td>${proc.pid}</td><td>${proc.rss_mb} MB</td><td>${proc.started_display}</td></tr>`;
+                        }
+                        html += `</tbody></table>`;
+                    }
+                    body.innerHTML = html;
+                }
+            } catch (e) {
+                console.error("NPU refresh failed", e);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "Refresh";
             }
         }
 

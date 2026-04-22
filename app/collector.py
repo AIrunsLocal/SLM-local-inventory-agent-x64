@@ -1546,51 +1546,14 @@ def folder_size_bytes(root: Path) -> int:
 
 
 def detect_usb_drives() -> list[dict[str, str]]:
-    lines = powershell_json(
-        (
-            "$results = @(); "
-            "Get-CimInstance Win32_DiskDrive | "
-            "Where-Object { $_.InterfaceType -eq 'USB' } | "
-            "ForEach-Object { "
-            "  $disk = $_; "
-            "  Get-CimAssociatedInstance -InputObject $disk -Association Win32_DiskDriveToDiskPartition | "
-            "  ForEach-Object { "
-            "    Get-CimAssociatedInstance -InputObject $_ -Association Win32_LogicalDiskToPartition | "
-            "    ForEach-Object { "
-            "      $results += ('{0}|{1}' -f $_.DeviceID, $_.VolumeName) "
-            "    } "
-            "  } "
-            "}; "
-            "$results | Select-Object -Unique"
-        )
-    )
-
-    drives: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for line in lines:
-        parts = line.split("|", 1)
-        device_id = (parts[0] if parts else "").strip()
-        label = (parts[1] if len(parts) > 1 else "").strip()
-        if not device_id:
-            continue
-        root = f"{device_id}\\"
-        if root in seen:
-            continue
-        seen.add(root)
-        drives.append({"root": root, "label": label or "USB drive"})
-    return drives
+    return []
 
 
 def usb_drive_map() -> dict[str, str]:
-    return {item["root"].upper(): item["label"] for item in detect_usb_drives()}
+    return {}
 
 
 def classify_model_location(path: Path, usb_roots: dict[str, str] | None = None) -> tuple[str, bool]:
-    usb_roots = usb_roots or {}
-    drive_root = f"{path.drive}\\".upper() if path.drive else ""
-    if drive_root in usb_roots:
-        return f"USB drive ({usb_roots[drive_root]})", True
-
     lowered = str(path).lower()
     if ".foundry\\cache\\models" in lowered:
         return "Foundry Local cache", False
@@ -3043,20 +3006,17 @@ def collect_snapshot(
     foundry_local = detect_foundry_local()
     windows_ai_runtime = detect_windows_ai_runtime()
 
-    _set_scan_progress("Mapping USB drives", 12)
-    usb_roots = usb_drive_map()
+    _set_scan_progress("Discovering Foundry models", 15, "Scanning Foundry catalog")
+    foundry_models = discover_foundry_models()
 
-    _set_scan_progress("Discovering Foundry models", 20, "Scanning Foundry catalog")
-    foundry_models = discover_foundry_models(usb_roots)
-
-    _set_scan_progress("Discovering WinML models", 35, "Windows AI Runtime models")
+    _set_scan_progress("Discovering WinML models", 30, "Windows AI Runtime models")
     winml_models = discover_windows_runtime_models(windows_ai_runtime)
 
     _set_scan_progress("Discovering Ollama models", 45, "Ollama manifests")
     ollama_models = discover_ollama_manifests()
 
     _set_scan_progress("Scanning model files", 55, "Walking filesystem for model files")
-    file_models = discover_model_files(usb_roots)
+    file_models = discover_model_files()
 
     models = foundry_models + winml_models + ollama_models + file_models
 
@@ -3081,7 +3041,7 @@ def collect_snapshot(
         "foundry_local": foundry_local,
         "windows_ai_runtime": windows_ai_runtime,
         "mcp_security": mcp_security,
-        "scan_sources": describe_scan_sources(usb_roots),
+        "scan_sources": describe_scan_sources(),
         "processes": running_processes(),
         "models": sorted(models, key=lambda item: item.get("size_bytes", 0), reverse=True),
     }
@@ -3193,7 +3153,6 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         )
 
     c_drive_models = [model for model in top_models if str(model.get("drive", "")).upper() == "C:"]
-    usb_models = [model for model in top_models if model.get("on_usb")]
 
     for proc in latest_processes:
         proc_name = proc.get("name", "unknown")
@@ -3210,7 +3169,6 @@ def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:
         "preferred_backends": preferred_backends,
         "top_models": top_models,
         "c_drive_models": c_drive_models,
-        "usb_models": usb_models,
     }
 
 
