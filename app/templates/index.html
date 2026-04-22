@@ -701,6 +701,9 @@
                 <h2>NPU Activity</h2>
                 <div class="metric">{{ npu_access_24h }}</div>
                 <div class="muted">NPU calls in the last 24 hours</div>
+                {% if npu_details.system_npu_processes %}
+                    <div class="muted">{{ npu_details.system_npu_processes | length }} active NPU process{{ 'es' if npu_details.system_npu_processes | length != 1 else '' }}</div>
+                {% endif %}
                 <div class="mini-label">Click for details</div>
             </div>
             <div class="card">
@@ -799,41 +802,29 @@
                             {% endfor %}
                         </tbody>
                     </table>
-                    <div class="grid" style="margin-bottom:12px;">
-                        <div class="card">
-                            <h2>Overall latency</h2>
-                            <div class="stack-list">
-                                <div class="kv">
-                                    <div class="muted">Average</div>
-                                    <div><strong>{{ npu_details.avg_latency_ms }}</strong> ms</div>
-                                </div>
-                                <div class="kv">
-                                    <div class="muted">Min</div>
-                                    <div><strong>{{ npu_details.min_latency_ms }}</strong> ms</div>
-                                </div>
-                                <div class="kv">
-                                    <div class="muted">Max</div>
-                                    <div><strong>{{ npu_details.max_latency_ms }}</strong> ms</div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="card">
-                            <h2>Last call</h2>
-                            {% if npu_details.last_call_seconds_ago is not none %}
-                                {% set secs = npu_details.last_call_seconds_ago | int %}
-                                {% if secs < 60 %}
-                                    <div class="metric">{{ secs }}s</div>
-                                {% elif secs < 3600 %}
-                                    <div class="metric">{{ (secs // 60) }}m</div>
-                                {% else %}
-                                    <div class="metric">{{ (secs // 3600) }}h {{ ((secs % 3600) // 60) }}m</div>
-                                {% endif %}
-                                <div class="muted">ago</div>
-                            {% else %}
-                                <div class="muted">No recent calls</div>
-                            {% endif %}
-                        </div>
-                    </div>
+                    {% if npu_details.system_npu_processes %}
+                    <h3 style="margin:16px 0 8px 0;">System-wide NPU processes</h3>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Process</th>
+                                <th>PID</th>
+                                <th>Memory</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for proc in npu_details.system_npu_processes %}
+                            <tr>
+                                <td>{{ proc.name }}</td>
+                                <td>{{ proc.pid }}</td>
+                                <td>{{ proc.rss_mb }} MB</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}
+                    <div class="muted" style="margin-top:12px;">No NPU-related processes detected on this device.</div>
+                    {% endif %}
                 {% else %}
                     <div class="muted" style="padding:12px;">No NPU calls recorded yet. Use the chat or run a scan to generate NPU activity.</div>
                 {% endif %}

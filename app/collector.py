@@ -171,6 +171,7 @@ def get_npu_activity_details() -> dict[str, Any]:
         "min_latency_ms": round(min(all_latencies)) if all_latencies else 0,
         "max_latency_ms": round(max(all_latencies)) if all_latencies else 0,
         "last_call_seconds_ago": last_call_ago,
+        "system_npu_processes": detect_npu_processes(),
     }
 
 
@@ -2572,6 +2573,77 @@ def get_live_npu_monitor(
             "available": available,
         },
     }
+
+
+_NPU_PROCESS_INDICATORS = {
+    "openvino", "intel_npu", "onnxruntime_providers_npu",
+    "foundrylocal", "inference.service.agent", "npucompanion", "npuservice",
+    "npu_plugin", "openvino_intel_npu",
+}
+
+_NPU_PROCESS_EXCLUSIONS = {
+    "code.exe", "textinputhost.exe", "explorer.exe", "searchhost.exe",
+    "msedge.exe", "chrome.exe", "firefox.exe", "windowsterminal.exe",
+}
+
+_NPU_FRIENDLY_NAMES: dict[str, str] = {
+    "inference.service.agent": "Foundry Local (Inference)",
+    "openvino": "OpenVINO Runtime",
+    "foundrylocal": "Foundry Local",
+    "foundry.exe": "Foundry Local",
+    "npucompanion": "Intel NPU Companion",
+    "npuservice": "Intel NPU Service",
+    "onnxruntime": "ONNX Runtime",
+    "model_inventory_agent": "Model Inventory Agent",
+}
+
+
+def detect_npu_processes() -> list[dict[str, Any]]:
+    """Scan all running processes for those likely using the NPU."""
+    results: list[dict[str, Any]] = []
+    seen_pids: set[int] = set()
+
+    for proc in psutil.process_iter(["pid", "name", "exe", "cmdline", "create_time", "memory_info"]):
+        try:
+            pid = proc.info.get("pid", 0)
+            if pid in seen_pids:
+                continue
+            name = (proc.info.get("name") or "").strip()
+            if name.lower() in _NPU_PROCESS_EXCLUSIONS:
+                continue
+            exe = (proc.info.get("exe") or "").strip()
+            cmdline = " ".join(proc.info.get("cmdline") or [])
+            combined = f"{name} {exe} {cmdline}".lower()
+
+            if not any(token in combined for token in _NPU_PROCESS_INDICATORS):
+                continue
+
+            seen_pids.add(pid)
+            rss_bytes = 0
+            mem = proc.info.get("memory_info")
+            if mem is not None:
+                rss_bytes = getattr(mem, "rss", 0)
+
+            friendly = None
+            name_lower = name.lower()
+            for key, label in _NPU_FRIENDLY_NAMES.items():
+                if key in combined:
+                    friendly = label
+                    break
+
+            results.append({
+                "pid": pid,
+                "name": friendly or name,
+                "process_name": name,
+                "rss_mb": round(rss_bytes / (1024 * 1024), 1),
+                "started_at": datetime.fromtimestamp(
+                    proc.info.get("create_time", 0), tz=timezone.utc
+                ).isoformat(),
+            })
+        except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
+            continue
+
+    return sorted(results, key=lambda item: item["rss_mb"], reverse=True)
 
 
 def running_processes() -> list[dict[str, Any]]:
