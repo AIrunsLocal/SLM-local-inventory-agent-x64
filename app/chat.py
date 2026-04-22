@@ -420,45 +420,21 @@ def build_inventory_context(
 
     mcp = latest.get("mcp_security", {})
     if mcp:
-        lines.extend(
-            [
-                f"- MCP configs found: {mcp.get('configs_found', 0)}",
-                f"- MCP configs scanned: {mcp.get('configs_scanned', 0)}",
-                f"- MCP servers found: {mcp.get('servers_found', 0)}",
-                f"- MCP security findings: {mcp.get('findings_total', 0)}",
-                f"- MCP status: {mcp.get('status_message', '')}",
-            ]
-        )
-        for finding in mcp.get("findings", [])[:6]:
-            lines.append(
-                "  - MCP finding: "
-                + f"server={finding.get('server')} tool={finding.get('tool')} "
-                + f"risk={finding.get('risk')} issue={finding.get('issue')}"
-            )
+        lines.append(f"- MCP: {mcp.get('servers_found', 0)} servers, {mcp.get('findings_total', 0)} findings")
 
-    scan_sources = latest.get("scan_sources", [])
-    if scan_sources:
-        lines.append("- scan roots:")
-        lines.extend([f"  - {item.get('root')} ({item.get('location')})" for item in scan_sources[:6]])
-
-    lines.append("- relevant collected models:")
-    for model in relevant_models(question, summary, limit=10, npu_endpoint=npu_endpoint, npu_model=npu_model):
-        line = (
-            "  - "
-            + f"{model.get('name')} | runtime={model.get('runtime')} | format={model.get('format')} "
-            + f"| size={format_size_gb(model.get('size_bytes'))} | location={model.get('location')}"
-        )
+    lines.append("- relevant models:")
+    for model in relevant_models(question, summary, limit=6, npu_endpoint=npu_endpoint, npu_model=npu_model):
+        line = f"  - {model.get('name')} | {model.get('runtime')} | {format_size_gb(model.get('size_bytes'))}"
         if include_paths:
-            line += f" | path={model.get('path')}"
+            line += f" | {model.get('path')}"
         lines.append(line)
 
     if history:
-        lines.append("- model observation history:")
-        for item in history[:12]:
+        lines.append("- observation history:")
+        for item in history[:6]:
             lines.append(
-                "  - "
-                + f"{item.get('model_name')} seen {item.get('observations')} times; "
-                + f"first={item.get('first_seen')}; last={item.get('last_seen')}"
+                f"  - {item.get('model_name')} seen {item.get('observations')}x; "
+                f"first={item.get('first_seen')}; last={item.get('last_seen')}"
             )
 
     return "\n".join(lines)
@@ -506,36 +482,18 @@ def answer_inventory_question(
         question, latest, summary, history,
         npu_endpoint=endpoint, npu_model=model,
     )
-    # Build messages with conversation history
+    # Build messages — keep compact to fit NPU model's 3696-token input limit
     prior_turns = chat_history or []
-    # Keep last 10 turns to stay within context limits
-    prior_turns = prior_turns[-10:]
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are the AI assistant for Model Inventory Agent, a local dashboard running on a "
-                "Windows Copilot+ PC. You have FULL access to the inventory data provided in the context — "
-                "this includes every discovered model, its size, runtime, format, location, and observation "
-                "history (first seen, last seen, how many times observed across scans). "
-                "RULES: "
-                "1. Always answer based on the provided inventory data. Analyze it, do math, compare, rank. "
-                "2. Never ask the user to collect more data or suggest improvements to the inventory process. "
-                "3. If asked about unused models, look at observation history, model age, and size to make recommendations. "
-                "4. If asked what to delete, give concrete model names and how much space would be freed. "
-                "5. Be specific — use real model names, sizes, and paths from the context. "
-                "6. Be concise. Give direct answers, not process advice."
-            ),
-        },
-        {
-            "role": "user",
-            "content": f"Inventory context:\n{context}",
-        },
-        {
-            "role": "assistant",
-            "content": "I have the current inventory context. How can I help?",
-        },
-    ]
+    prior_turns = prior_turns[-4:]  # limit history to stay within token budget
+
+    system_content = (
+        "You are the AI assistant for Model Inventory Agent on a Windows Copilot+ PC. "
+        "Answer using ONLY the inventory data below. Be concise. Give specific model names and sizes. "
+        "Never ask for more data or suggest process improvements.\n\n"
+        f"{context}"
+    )
+
+    messages = [{"role": "system", "content": system_content}]
     for turn in prior_turns:
         role = turn.get("role", "")
         content = turn.get("content", "")
@@ -546,7 +504,7 @@ def answer_inventory_question(
     payload = {
         "model": model,
         "temperature": 0.2,
-        "max_tokens": 400,
+        "max_tokens": 300,
         "stream": False,
         "messages": messages,
     }
@@ -565,7 +523,13 @@ def answer_inventory_question(
         )
     except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         import logging
-        logging.getLogger(__name__).warning("Chat LLM call failed: %s", exc)
+        err_body = ""
+        if hasattr(exc, "read"):
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        logging.getLogger(__name__).warning("Chat LLM call failed: %s | body: %s", exc, err_body[:500])
         answer = fallback_answer(question, latest, summary)
         return {
             "answer": answer,
