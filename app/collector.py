@@ -8,7 +8,7 @@ import re
 import socket
 import subprocess
 from collections import Counter, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import perf_counter, sleep
@@ -133,24 +133,31 @@ _NPU_CALL_TYPE_LABELS: dict[str, str] = {
 def get_npu_activity_details() -> dict[str, Any]:
     cutoff = perf_counter() - _NPU_24H
     now = perf_counter()
+    wall_now = datetime.now(tz=timezone.utc)
     with _NPU_ACCESS_LOG_LOCK:
         recent = [(t, ct, lat) for t, ct, lat in _NPU_ACCESS_LOG if t >= cutoff]
 
     total = len(recent)
     by_type_raw: dict[str, list[float]] = {}
+    by_type_last: dict[str, float] = {}
     all_latencies: list[float] = []
-    for _, ct, lat in recent:
+    for t, ct, lat in recent:
         by_type_raw.setdefault(ct, []).append(lat)
+        if ct not in by_type_last or t > by_type_last[ct]:
+            by_type_last[ct] = t
         if lat > 0:
             all_latencies.append(lat)
 
     last_call_ago = round(now - recent[-1][0], 1) if recent else None
 
-    # Per-app breakdown with friendly names and usage duration
+    # Per-app breakdown with friendly names, usage duration, and last-used timestamp
     apps: list[dict[str, Any]] = []
     for ct, lats in sorted(by_type_raw.items(), key=lambda x: len(x[1]), reverse=True):
         valid = [l for l in lats if l > 0]
         total_ms = sum(valid)
+        last_perf = by_type_last.get(ct, now)
+        secs_ago = now - last_perf
+        last_used_wall = wall_now - timedelta(seconds=secs_ago)
         apps.append({
             "id": ct,
             "name": _NPU_CALL_TYPE_LABELS.get(ct, ct.replace("_", " ").title()),
@@ -158,6 +165,7 @@ def get_npu_activity_details() -> dict[str, Any]:
             "total_time_ms": round(total_ms),
             "total_time_display": _format_duration_ms(total_ms),
             "avg_latency_ms": round(total_ms / len(valid)) if valid else 0,
+            "last_used": last_used_wall.strftime("%I:%M %p").lstrip("0"),
         })
 
     total_usage_ms = sum(l for l in all_latencies)

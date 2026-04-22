@@ -789,6 +789,7 @@
                                 <th>Calls</th>
                                 <th>Total NPU time</th>
                                 <th>Avg latency</th>
+                                <th>Last used</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -798,6 +799,7 @@
                                 <td>{{ app.calls }}</td>
                                 <td>{{ app.total_time_display }}</td>
                                 <td>{{ app.avg_latency_ms }} ms</td>
+                                <td>{{ app.last_used }}</td>
                             </tr>
                             {% endfor %}
                         </tbody>
