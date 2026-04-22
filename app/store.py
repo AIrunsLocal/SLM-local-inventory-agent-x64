@@ -30,6 +30,13 @@ def initialize_store(db_path: Path) -> None:
                 path TEXT,
                 last_modified TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS npu_access_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                call_type TEXT NOT NULL DEFAULT 'inference',
+                latency_ms REAL NOT NULL DEFAULT 0
+            );
             """
         )
 

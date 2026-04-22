@@ -775,20 +775,33 @@
             </button>
             <div id="npu-details-body" class="collapsible-body collapsed">
                 {% if npu_details.total > 0 %}
+                    <div style="padding:8px 0 4px 0;">
+                        <strong>Total NPU usage:</strong> {{ npu_details.total_usage_display }}
+                        <span class="muted" style="margin-left:8px;">({{ npu_details.total }} calls)</span>
+                    </div>
+                    <table style="margin-bottom:16px;">
+                        <thead>
+                            <tr>
+                                <th>Application</th>
+                                <th>Calls</th>
+                                <th>Total NPU time</th>
+                                <th>Avg latency</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for app in npu_details.apps %}
+                            <tr>
+                                <td>{{ app.name }}</td>
+                                <td>{{ app.calls }}</td>
+                                <td>{{ app.total_time_display }}</td>
+                                <td>{{ app.avg_latency_ms }} ms</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
                     <div class="grid" style="margin-bottom:12px;">
                         <div class="card">
-                            <h2>Calls by type</h2>
-                            <div class="stack-list">
-                                {% for call_type, count in npu_details.by_type.items() %}
-                                <div class="kv">
-                                    <div>{{ call_type | capitalize }}</div>
-                                    <div><strong>{{ count }}</strong></div>
-                                </div>
-                                {% endfor %}
-                            </div>
-                        </div>
-                        <div class="card">
-                            <h2>Latency</h2>
+                            <h2>Overall latency</h2>
                             <div class="stack-list">
                                 <div class="kv">
                                     <div class="muted">Average</div>

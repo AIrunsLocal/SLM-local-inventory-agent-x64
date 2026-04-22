@@ -4,13 +4,44 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$distRoot = Join-Path $projectRoot "dist\msix"
+$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+function Resolve-DistRoot {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$BasePath
+    )
+
+    $candidates = @(
+        (Join-Path $BasePath "dist\msix"),
+        $BasePath,
+        (Split-Path -Parent $BasePath)
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+
+    foreach ($candidate in $candidates) {
+        if (Test-Path (Join-Path $candidate "AI-Runs-Local-Dev.cer")) {
+            return $candidate
+        }
+    }
+
+    return (Join-Path $BasePath "dist\msix")
+}
+
+$distRoot = Resolve-DistRoot -BasePath $scriptRoot
 $certPath = Join-Path $distRoot "AI-Runs-Local-Dev.cer"
-$packageFolder = Get-ChildItem $distRoot -Directory | Where-Object { $_.Name -like "ModelInventoryAgent.WinUI_*_x64_Test" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$packageFolder = Get-ChildItem $distRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "ModelInventoryAgent.WinUI_*_x64_Test" } |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+
+if (-not $packageFolder -and ((Split-Path $scriptRoot -Leaf) -like "ModelInventoryAgent.WinUI_*_x64_Test")) {
+    $packageFolder = Get-Item $scriptRoot
+    $distRoot = Split-Path -Parent $scriptRoot
+    $certPath = Join-Path $distRoot "AI-Runs-Local-Dev.cer"
+}
 
 if (-not (Test-Path $certPath)) {
-    throw "Signing certificate not found at $certPath. Run .\build-msix.ps1 first."
+    throw "Signing certificate not found at $certPath. Run .\build-msix.ps1 first, then use the packaged installer."
 }
 
 if (-not $packageFolder) {

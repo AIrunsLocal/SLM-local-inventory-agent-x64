@@ -22,6 +22,7 @@ from .collector import (
     get_npu_activity_details,
     get_scan_progress,
     get_snapshot_cache,
+    load_npu_access_log,
     refresh_snapshot_cache,
     write_snapshot,
 )
@@ -35,6 +36,7 @@ templates = Jinja2Templates(directory=str(Path(ROOT_DIR) / "app" / "templates"))
 def startup() -> None:
     ensure_data_dirs()
     initialize_store(DB_PATH)
+    load_npu_access_log()
     # Warm the cache immediately from whatever is already on disk
     refresh_snapshot_cache(DB_PATH)
     # Run the full scan in a background thread so the app is ready to serve now
@@ -96,6 +98,11 @@ def api_scan() -> dict[str, Any]:
 @app.get("/api/scan-progress")
 def api_scan_progress() -> dict[str, Any]:
     return get_scan_progress()
+
+
+@app.get("/api/npu-activity")
+def api_npu_activity() -> dict[str, Any]:
+    return get_npu_activity_details()
 
 
 @app.post("/api/device-snapshot")

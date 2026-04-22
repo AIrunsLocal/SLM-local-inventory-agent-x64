@@ -61,22 +61,73 @@ def get_scan_progress() -> dict[str, Any]:
         return dict(_SCAN_PROGRESS)
 
 # ---------------------------------------------------------------------------
-# NPU access counter (last 24 h)
+# NPU access counter (last 24 h) — persisted to SQLite
 # ---------------------------------------------------------------------------
 _NPU_ACCESS_LOG: deque[tuple[float, str, float]] = deque(maxlen=5000)  # (timestamp, call_type, latency_ms)
 _NPU_ACCESS_LOG_LOCK = Lock()
 _NPU_24H = 86400.0
+_NPU_BOOT_TIME = perf_counter()  # used to convert DB rows to perf_counter scale
+
+
+def _persist_npu_access(call_type: str, latency_ms: float) -> None:
+    """Write a single NPU access event to SQLite (fire-and-forget)."""
+    try:
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT INTO npu_access_log (call_type, latency_ms) VALUES (?, ?)",
+                (call_type, latency_ms),
+            )
+    except Exception:
+        pass
+
+
+def load_npu_access_log() -> None:
+    """Seed the in-memory log from SQLite rows in the last 24 h."""
+    try:
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT ts, call_type, latency_ms FROM npu_access_log "
+                "WHERE ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day') "
+                "ORDER BY ts",
+            ).fetchall()
+        if not rows:
+            return
+        from datetime import datetime, timezone
+        now_wall = datetime.now(timezone.utc)
+        now_pc = perf_counter()
+        with _NPU_ACCESS_LOG_LOCK:
+            for ts_str, ct, lat in rows:
+                try:
+                    row_time = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    age_secs = (now_wall - row_time).total_seconds()
+                    synthetic_pc = now_pc - age_secs
+                    _NPU_ACCESS_LOG.append((synthetic_pc, ct, lat))
+                except (ValueError, TypeError):
+                    continue
+    except Exception:
+        pass
 
 
 def record_npu_access(call_type: str = "inference", latency_ms: float = 0.0) -> None:
     with _NPU_ACCESS_LOG_LOCK:
         _NPU_ACCESS_LOG.append((perf_counter(), call_type, latency_ms))
+    _persist_npu_access(call_type, latency_ms)
 
 
 def get_npu_access_count_24h() -> int:
     cutoff = perf_counter() - _NPU_24H
     with _NPU_ACCESS_LOG_LOCK:
         return sum(1 for t, _, _ in _NPU_ACCESS_LOG if t >= cutoff)
+
+
+_NPU_CALL_TYPE_LABELS: dict[str, str] = {
+    "chat": "Chat Assistant",
+    "ranking": "Model Ranking",
+    "enrichment": "Model Classification",
+    "inference": "General Inference",
+}
 
 
 def get_npu_activity_details() -> dict[str, Any]:
@@ -86,23 +137,53 @@ def get_npu_activity_details() -> dict[str, Any]:
         recent = [(t, ct, lat) for t, ct, lat in _NPU_ACCESS_LOG if t >= cutoff]
 
     total = len(recent)
-    by_type: dict[str, int] = {}
-    latencies: list[float] = []
+    by_type_raw: dict[str, list[float]] = {}
+    all_latencies: list[float] = []
     for _, ct, lat in recent:
-        by_type[ct] = by_type.get(ct, 0) + 1
+        by_type_raw.setdefault(ct, []).append(lat)
         if lat > 0:
-            latencies.append(lat)
+            all_latencies.append(lat)
 
     last_call_ago = round(now - recent[-1][0], 1) if recent else None
 
+    # Per-app breakdown with friendly names and usage duration
+    apps: list[dict[str, Any]] = []
+    for ct, lats in sorted(by_type_raw.items(), key=lambda x: len(x[1]), reverse=True):
+        valid = [l for l in lats if l > 0]
+        total_ms = sum(valid)
+        apps.append({
+            "id": ct,
+            "name": _NPU_CALL_TYPE_LABELS.get(ct, ct.replace("_", " ").title()),
+            "calls": len(lats),
+            "total_time_ms": round(total_ms),
+            "total_time_display": _format_duration_ms(total_ms),
+            "avg_latency_ms": round(total_ms / len(valid)) if valid else 0,
+        })
+
+    total_usage_ms = sum(l for l in all_latencies)
+
     return {
         "total": total,
-        "by_type": by_type,
-        "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else 0,
-        "min_latency_ms": round(min(latencies)) if latencies else 0,
-        "max_latency_ms": round(max(latencies)) if latencies else 0,
+        "apps": apps,
+        "total_usage_ms": round(total_usage_ms),
+        "total_usage_display": _format_duration_ms(total_usage_ms),
+        "avg_latency_ms": round(sum(all_latencies) / len(all_latencies)) if all_latencies else 0,
+        "min_latency_ms": round(min(all_latencies)) if all_latencies else 0,
+        "max_latency_ms": round(max(all_latencies)) if all_latencies else 0,
         "last_call_seconds_ago": last_call_ago,
     }
+
+
+def _format_duration_ms(ms: float) -> str:
+    if ms < 1000:
+        return f"{round(ms)} ms"
+    secs = ms / 1000
+    if secs < 60:
+        return f"{secs:.1f}s"
+    mins = secs / 60
+    if mins < 60:
+        return f"{mins:.1f}m"
+    return f"{mins / 60:.1f}h"
 
 # ---------------------------------------------------------------------------
 # In-memory snapshot / summary / history cache

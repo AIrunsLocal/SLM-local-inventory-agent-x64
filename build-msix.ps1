@@ -7,6 +7,7 @@ $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectPath = Join-Path $projectRoot "ModelInventoryAgent.WinUI\ModelInventoryAgent.WinUI.csproj"
 $distDir = Join-Path $projectRoot "dist\msix"
 $publisher = "CN=AI Runs Local Dev"
+$trustScriptSource = Join-Path $projectRoot "trust-msix-cert.ps1"
 
 function Test-CodeSigningCertificate {
     param(
@@ -104,6 +105,44 @@ dotnet publish $projectPath `
     -p:UapAppxPackageBuildMode=SideloadOnly `
     -p:PackageCertificateThumbprint=$($cert.Thumbprint) `
     -p:AppxPackageDir="$distDir\"
+
+$packageFolder = Get-ChildItem $distDir -Directory |
+    Where-Object { $_.Name -like "ModelInventoryAgent.WinUI_*_x64_Test" } |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+
+if ($packageFolder) {
+    $legacyFiles = @(
+        (Join-Path $packageFolder.FullName "Install-AI-Runs-Local.ps1"),
+        (Join-Path $packageFolder.FullName "Install-AI-Runs-Local.cmd"),
+        (Join-Path $distDir "Install-AI-Runs-Local.ps1"),
+        (Join-Path $distDir "Install-AI-Runs-Local.cmd")
+    )
+    foreach ($legacyFile in $legacyFiles) {
+        if (Test-Path $legacyFile) {
+            Remove-Item $legacyFile -Force
+        }
+    }
+}
+
+if ($packageFolder -and (Test-Path $trustScriptSource)) {
+    $packagedTrustPs1 = Join-Path $packageFolder.FullName "Trust-AI-Runs-Local-Certificate.ps1"
+    $packagedTrustCmd = Join-Path $packageFolder.FullName "Trust-AI-Runs-Local-Certificate.cmd"
+    $distTrustPs1 = Join-Path $distDir "Trust-AI-Runs-Local-Certificate.ps1"
+    $distTrustCmd = Join-Path $distDir "Trust-AI-Runs-Local-Certificate.cmd"
+
+    Copy-Item $trustScriptSource $packagedTrustPs1 -Force
+    Copy-Item $trustScriptSource $distTrustPs1 -Force
+
+    $trustCmdContent = @"
+@echo off
+setlocal
+powershell.exe -ExecutionPolicy Bypass -File "%~dp0Trust-AI-Runs-Local-Certificate.ps1" %*
+if errorlevel 1 pause
+"@
+    Set-Content -Path $packagedTrustCmd -Value $trustCmdContent -Encoding ASCII
+    Set-Content -Path $distTrustCmd -Value $trustCmdContent -Encoding ASCII
+}
 
 Write-Host ""
 Write-Host "MSIX output folder: $distDir"

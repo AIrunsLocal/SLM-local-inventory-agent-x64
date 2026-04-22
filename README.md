@@ -17,7 +17,7 @@ This is a local-first dashboard for a Copilot+ PC. It inventories AI models disc
 
 ### Optional but recommended
 
-- **Foundry Local** if you want local benchmark runs and NPU-assisted MCP review
+- **Foundry Local** if you want richer local model discovery and NPU-assisted MCP review
 - **Administrative rights** if you want to install the MSIX signed with the included local development certificate
 
 ## Quick start
@@ -81,24 +81,34 @@ That produces a signed sideload package under `dist\msix\`. The folder includes:
 
 - the `.msix` installer
 - the `.cer` signing certificate for local trust
+- a certificate trust helper for the first-time install
 - the generated install scripts and dependency packages
 
 ### Install the MSIX locally
 
-Because the package is currently signed with a local development certificate, Windows needs that certificate to be trusted before the MSIX can be installed.
+Because the package is currently signed with a local development certificate, use this **two-step flow**:
 
-The easiest path is now:
+1. **Trust the certificate once**
+
+```powershell
+cd C:\Users\rohenr\DEV\model_inventory_agent\dist\msix
+.\Trust-AI-Runs-Local-Certificate.cmd
+```
+
+2. **Install the app**
+
+```powershell
+.\ModelInventoryAgent.WinUI_1.0.0.0_x64_Test\ModelInventoryAgent.WinUI_1.0.0.0_x64.msix
+```
+
+You can also just **double-click the `.msix` file** in File Explorer after the certificate trust step completes.
+
+If you prefer a PowerShell path from the repo root, you can also run:
 
 ```powershell
 cd C:\Users\rohenr\DEV\model_inventory_agent
-.\install-msix.ps1 -ForceReinstall
+.\trust-msix-cert.ps1
 ```
-
-That script will:
-
-1. trust the included signing certificate automatically
-2. prompt for elevation if Windows needs machine-level certificate trust
-3. install or reinstall the MSIX package
 
 ### Does Windows Developer Mode need to be enabled?
 
