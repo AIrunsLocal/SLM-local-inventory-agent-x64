@@ -2639,14 +2639,17 @@ def detect_npu_processes() -> list[dict[str, Any]]:
                     friendly = label
                     break
 
+            start_ts = proc.info.get("create_time", 0)
+            start_dt = datetime.fromtimestamp(start_ts, tz=timezone.utc)
+            local_dt = start_dt.astimezone()
+
             results.append({
                 "pid": pid,
                 "name": friendly or name,
                 "process_name": name,
                 "rss_mb": round(rss_bytes / (1024 * 1024), 1),
-                "started_at": datetime.fromtimestamp(
-                    proc.info.get("create_time", 0), tz=timezone.utc
-                ).isoformat(),
+                "started_at": start_dt.isoformat(),
+                "started_display": local_dt.strftime("%I:%M %p").lstrip("0"),
             })
         except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
             continue
@@ -2706,8 +2709,6 @@ def running_processes() -> list[dict[str, Any]]:
 def get_scan_roots() -> list[tuple[Path, int]]:
     system_drive = Path(f"{os.environ.get('SystemDrive', 'C:')}\\")
     roots = [(system_drive, 64)]
-    for drive_root in usb_drive_map():
-        roots.append((Path(drive_root), 64))
 
     extra_roots = os.environ.get("MODEL_AGENT_SCAN_ROOTS", "")
     for raw_root in extra_roots.split(";"):

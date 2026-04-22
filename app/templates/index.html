@@ -812,6 +812,7 @@
                                 <th>Process</th>
                                 <th>PID</th>
                                 <th>Memory</th>
+                                <th>Running since</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -820,6 +821,7 @@
                                 <td>{{ proc.name }}</td>
                                 <td>{{ proc.pid }}</td>
                                 <td>{{ proc.rss_mb }} MB</td>
+                                <td>{{ proc.started_display }}</td>
                             </tr>
                             {% endfor %}
                         </tbody>
