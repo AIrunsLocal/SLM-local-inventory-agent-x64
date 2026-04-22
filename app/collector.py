@@ -39,6 +39,12 @@ _BENCHMARK_RUN_TOKEN = 0
 _BENCHMARK_IS_RUNNING = False
 _BENCHMARK_RESET_BLOCK_UNTIL = 0.0
 
+# ---------------------------------------------------------------------------
+# In-memory snapshot / summary / history cache
+# ---------------------------------------------------------------------------
+_SNAPSHOT_CACHE: dict[str, Any] | None = None
+_SNAPSHOT_CACHE_LOCK = Lock()
+
 MODEL_EXTENSIONS = {".gguf", ".onnx", ".safetensors", ".bin", ".pt", ".pth"}
 SKIP_DIRS = {
     ".git",
@@ -56,6 +62,53 @@ SKIP_DIRS = {
 
 def ensure_data_dirs() -> None:
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Snapshot cache helpers
+# ---------------------------------------------------------------------------
+
+
+def _build_cache(snapshots: list[dict[str, Any]], history: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build the full cache dict from pre-computed pieces."""
+    summary = summarize_snapshots(snapshots)
+    latest = snapshots[0] if snapshots else {}
+    return {
+        "snapshots": snapshots,
+        "summary": summary,
+        "history": history,
+        "latest": latest,
+        "foundry_local": latest.get("foundry_local") if isinstance(latest, dict) else {},
+        "acceleration": latest.get("acceleration") if isinstance(latest, dict) else {},
+    }
+
+
+def invalidate_snapshot_cache() -> None:
+    """Clear the in-memory cache so the next access rebuilds it."""
+    global _SNAPSHOT_CACHE
+    with _SNAPSHOT_CACHE_LOCK:
+        _SNAPSHOT_CACHE = None
+
+
+def refresh_snapshot_cache(db_path: Path | None = None) -> dict[str, Any]:
+    """Rebuild and atomically swap the cache from disk."""
+    global _SNAPSHOT_CACHE
+    from .store import historical_metrics as _hm
+
+    snapshots = _load_all_snapshots_from_disk()
+    history = _hm(db_path or DB_PATH)
+    cache = _build_cache(snapshots, history)
+    with _SNAPSHOT_CACHE_LOCK:
+        _SNAPSHOT_CACHE = cache
+    return cache
+
+
+def get_snapshot_cache(db_path: Path | None = None) -> dict[str, Any]:
+    """Return the current cache, rebuilding from disk if needed."""
+    with _SNAPSHOT_CACHE_LOCK:
+        if _SNAPSHOT_CACHE is not None:
+            return _SNAPSHOT_CACHE
+    return refresh_snapshot_cache(db_path)
 
 
 def _read_benchmark_control() -> dict[str, Any]:
@@ -2445,14 +2498,14 @@ def infer_model_consumer_app(
     return "Local files only"
 
 
-def discover_foundry_models() -> list[dict[str, Any]]:
+def discover_foundry_models(usb_roots: dict[str, str] | None = None) -> list[dict[str, Any]]:
     roots = [
         Path.home() / ".foundry" / "cache" / "models",
         Path.home() / ".hybrid-ai-use-case-builder" / "cache" / "models",
     ]
     results: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
-    usb_roots = usb_drive_map()
+    usb_roots = usb_roots if usb_roots is not None else usb_drive_map()
 
     for root in roots:
         if not root.exists():
@@ -2559,9 +2612,9 @@ def discover_ollama_manifests() -> list[dict[str, Any]]:
     return models
 
 
-def discover_model_files() -> list[dict[str, Any]]:
+def discover_model_files(usb_roots: dict[str, str] | None = None) -> list[dict[str, Any]]:
     grouped: dict[str, dict[str, Any]] = {}
-    usb_roots = usb_drive_map()
+    usb_roots = usb_roots if usb_roots is not None else usb_drive_map()
 
     for root, depth in get_scan_roots():
         for path in iter_model_files(root, depth):
@@ -2596,17 +2649,13 @@ def discover_model_files() -> list[dict[str, Any]]:
     return list(grouped.values())
 
 
-def describe_scan_sources() -> list[dict[str, Any]]:
-    usb_roots = usb_drive_map()
-    return [
-        {
-            "root": str(root),
-            "depth": depth,
-            "location": classify_model_location(root, usb_roots)[0],
-            "on_usb": classify_model_location(root, usb_roots)[1],
-        }
-        for root, depth in get_scan_roots()
-    ]
+def describe_scan_sources(usb_roots: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    usb_roots = usb_roots if usb_roots is not None else usb_drive_map()
+    results: list[dict[str, Any]] = []
+    for root, depth in get_scan_roots():
+        location, on_usb = classify_model_location(root, usb_roots)
+        results.append({"root": str(root), "depth": depth, "location": location, "on_usb": on_usb})
+    return results
 
 
 def browse_path_for_model(model_path: str | None) -> str | None:
@@ -2638,11 +2687,12 @@ def collect_snapshot(
 ) -> dict[str, Any]:
     foundry_local = detect_foundry_local()
     windows_ai_runtime = detect_windows_ai_runtime()
+    usb_roots = usb_drive_map()
     models = (
-        discover_foundry_models()
+        discover_foundry_models(usb_roots)
         + discover_windows_runtime_models(windows_ai_runtime)
         + discover_ollama_manifests()
-        + discover_model_files()
+        + discover_model_files(usb_roots)
     )
     acceleration = detect_acceleration(foundry_local)
     return {
@@ -2658,7 +2708,7 @@ def collect_snapshot(
         "foundry_local": foundry_local,
         "windows_ai_runtime": windows_ai_runtime,
         "mcp_security": scan_mcp_security(force=force_mcp_scan, foundry_local=foundry_local, acceleration=acceleration),
-        "scan_sources": describe_scan_sources(),
+        "scan_sources": describe_scan_sources(usb_roots),
         "processes": running_processes(),
         "models": sorted(models, key=lambda item: item.get("size_bytes", 0), reverse=True),
     }
@@ -2682,10 +2732,13 @@ def collect_and_store(
     snapshot = collect_snapshot(force_mcp_scan=force_mcp_scan)
     snapshot_path = write_snapshot(snapshot)
     persist_snapshot(DB_PATH, snapshot, snapshot_path)
+    # Atomically refresh the in-memory cache after both writes succeed
+    refresh_snapshot_cache(DB_PATH)
     return snapshot
 
 
-def load_all_snapshots() -> list[dict[str, Any]]:
+def _load_all_snapshots_from_disk() -> list[dict[str, Any]]:
+    """Read snapshot files from disk. Use get_snapshot_cache() for cached access."""
     ensure_data_dirs()
     snapshots: list[dict[str, Any]] = []
     for path in SNAPSHOT_DIR.glob("*.json"):
@@ -2694,6 +2747,11 @@ def load_all_snapshots() -> list[dict[str, Any]]:
         except (json.JSONDecodeError, OSError):
             continue
     return sorted(snapshots, key=lambda item: item.get("scan_time", ""), reverse=True)
+
+
+def load_all_snapshots() -> list[dict[str, Any]]:
+    """Return cached snapshots (rebuilds from disk on first call or after invalidation)."""
+    return get_snapshot_cache(DB_PATH).get("snapshots", [])
 
 
 def summarize_snapshots(snapshots: list[dict[str, Any]]) -> dict[str, Any]:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from time import monotonic
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -43,18 +44,38 @@ def fetch_json(url: str, payload: dict[str, Any] | None = None) -> dict[str, Any
         return json.loads(response.read().decode("utf-8"))
 
 
+_CHAT_MODEL_CACHE: dict[str, Any] = {}
+_CHAT_MODEL_CACHE_EXPIRES = 0.0
+_CHAT_MODEL_CACHE_TTL = 60.0  # seconds
+
+
 def choose_chat_model(latest: dict[str, Any]) -> tuple[str | None, str | None]:
+    global _CHAT_MODEL_CACHE, _CHAT_MODEL_CACHE_EXPIRES
+
     endpoint = latest.get("foundry_local", {}).get("service_endpoint")
     if not endpoint:
         return None, None
 
-    payload = fetch_json(f"{str(endpoint).rstrip('/')}/v1/models")
+    now = monotonic()
+    cache_endpoint = _CHAT_MODEL_CACHE.get("endpoint")
+    if cache_endpoint == endpoint and now < _CHAT_MODEL_CACHE_EXPIRES:
+        return _CHAT_MODEL_CACHE.get("endpoint_val"), _CHAT_MODEL_CACHE.get("model")
+
+    try:
+        payload = fetch_json(f"{str(endpoint).rstrip('/')}/v1/models")
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return str(endpoint), None
+
     models = [str(item.get("id")) for item in payload.get("data", []) if item.get("id")]
     if not models:
         return str(endpoint), None
 
     preferred = next((model for model in models if "npu" in model.lower()), None)
-    return str(endpoint), preferred or models[0]
+    result_model = preferred or models[0]
+
+    _CHAT_MODEL_CACHE = {"endpoint": endpoint, "endpoint_val": str(endpoint), "model": result_model}
+    _CHAT_MODEL_CACHE_EXPIRES = now + _CHAT_MODEL_CACHE_TTL
+    return str(endpoint), result_model
 
 
 def format_size_gb(size_bytes: int | None) -> str:

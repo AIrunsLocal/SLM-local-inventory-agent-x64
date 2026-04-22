@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -17,11 +18,11 @@ from .collector import (
     detect_foundry_local,
     ensure_data_dirs,
     get_live_npu_monitor,
-    load_all_snapshots,
-    summarize_snapshots,
+    get_snapshot_cache,
+    refresh_snapshot_cache,
     write_snapshot,
 )
-from .store import historical_metrics, initialize_store
+from .store import initialize_store, persist_snapshot
 
 app = FastAPI(title="AI Runs Local: Model Inventory Agent")
 templates = Jinja2Templates(directory=str(Path(ROOT_DIR) / "app" / "templates"))
@@ -31,46 +32,45 @@ templates = Jinja2Templates(directory=str(Path(ROOT_DIR) / "app" / "templates"))
 def startup() -> None:
     ensure_data_dirs()
     initialize_store(DB_PATH)
-    collect_and_store()
+    # Warm the cache immediately from whatever is already on disk
+    refresh_snapshot_cache(DB_PATH)
+    # Run the full scan in a background thread so the app is ready to serve now
+    Thread(target=collect_and_store, daemon=True).start()
 
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> HTMLResponse:
-    snapshots = load_all_snapshots()
-    latest = snapshots[0] if snapshots else {}
-    summary = summarize_snapshots(snapshots)
-    history = historical_metrics(DB_PATH)
+    cache = get_snapshot_cache(DB_PATH)
     return templates.TemplateResponse(
         "index.html",
         {
             "request": request,
-            "summary": summary,
-            "latest": latest,
-            "snapshots": snapshots,
-            "history": history,
+            "summary": cache["summary"],
+            "latest": cache["latest"],
+            "snapshots": cache["snapshots"],
+            "history": cache["history"],
         },
     )
 
 
 @app.get("/api/summary")
 def api_summary() -> dict[str, Any]:
-    snapshots = load_all_snapshots()
+    cache = get_snapshot_cache(DB_PATH)
     return {
-        "latest": snapshots[0] if snapshots else {},
-        "summary": summarize_snapshots(snapshots),
-        "history": historical_metrics(DB_PATH),
+        "latest": cache["latest"],
+        "summary": cache["summary"],
+        "history": cache["history"],
     }
 
 
 @app.get("/api/npu-monitor")
 def api_npu_monitor() -> dict[str, Any]:
-    snapshots = load_all_snapshots()
-    latest = snapshots[0] if snapshots else {}
-    foundry_local = latest.get("foundry_local") if isinstance(latest, dict) else None
+    cache = get_snapshot_cache(DB_PATH)
+    foundry_local = cache.get("foundry_local")
     if not isinstance(foundry_local, dict):
         foundry_local = detect_foundry_local()
 
-    acceleration = latest.get("acceleration") if isinstance(latest, dict) else None
+    acceleration = cache.get("acceleration")
     if not isinstance(acceleration, dict):
         acceleration = detect_acceleration(foundry_local)
 
@@ -80,17 +80,19 @@ def api_npu_monitor() -> dict[str, Any]:
 @app.post("/api/scan")
 def api_scan() -> dict[str, Any]:
     snapshot = collect_and_store(force_mcp_scan=True)
-    snapshots = load_all_snapshots()
+    cache = get_snapshot_cache(DB_PATH)
     return {
         "snapshot": snapshot,
-        "summary": summarize_snapshots(snapshots),
-        "history": historical_metrics(DB_PATH),
+        "summary": cache["summary"],
+        "history": cache["history"],
     }
 
 
 @app.post("/api/device-snapshot")
 def ingest_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     path = write_snapshot(snapshot)
+    persist_snapshot(DB_PATH, snapshot, path)
+    refresh_snapshot_cache(DB_PATH)
     return {"status": "ok", "saved_to": str(path)}
 
 
@@ -100,11 +102,10 @@ def api_chat(payload: dict[str, str]) -> dict[str, Any]:
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")
 
-    snapshots = load_all_snapshots()
-    latest = snapshots[0] if snapshots else {}
-    summary = summarize_snapshots(snapshots)
-    history = historical_metrics(DB_PATH)
-    return answer_inventory_question(question, latest, summary, history)
+    cache = get_snapshot_cache(DB_PATH)
+    return answer_inventory_question(
+        question, cache["latest"], cache["summary"], cache["history"],
+    )
 
 
 @app.get("/open-path")
