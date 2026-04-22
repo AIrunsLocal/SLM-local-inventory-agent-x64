@@ -746,35 +746,6 @@
             </div>
         </div>
 
-        <div class="card section">
-            <h2>Scanned locations</h2>
-            {% if summary.latest_scan_sources %}
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Source</th>
-                            <th>Root</th>
-                            <th>Depth</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for source in summary.latest_scan_sources %}
-                        <tr>
-                            <td>
-                                {{ source.location }}
-                                {% if source.on_usb %}<span class="pill">USB</span>{% endif %}
-                            </td>
-                            <td class="path">{{ source.root }}</td>
-                            <td>{{ source.depth }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            {% else %}
-                <div class="muted">No scan roots available yet.</div>
-            {% endif %}
-        </div>
-
         <div class="card section" id="npu-detail-anchor">
             <button class="card-header-button" id="npu-details-toggle" type="button" aria-expanded="false" onclick="toggleSection('npu-details-body', this)">
                 <h2>NPU Activity details</h2>
