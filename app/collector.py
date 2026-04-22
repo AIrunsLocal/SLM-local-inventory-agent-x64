@@ -133,7 +133,7 @@ _NPU_CALL_TYPE_LABELS: dict[str, str] = {
 def get_npu_activity_details() -> dict[str, Any]:
     cutoff = perf_counter() - _NPU_24H
     now = perf_counter()
-    wall_now = datetime.now(tz=timezone.utc)
+    wall_now = datetime.now()
     with _NPU_ACCESS_LOG_LOCK:
         recent = [(t, ct, lat) for t, ct, lat in _NPU_ACCESS_LOG if t >= cutoff]
 
