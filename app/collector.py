@@ -69,16 +69,68 @@ def ensure_data_dirs() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _npu_enrich_consumer_apps(
+    models: list[dict[str, Any]],
+    foundry_local: dict[str, Any],
+) -> None:
+    """Batch-classify 'Local files only' models via NPU.  Mutates in place."""
+    unknowns = [
+        (i, m) for i, m in enumerate(models)
+        if m.get("used_by_app") == "Local files only"
+    ]
+    if not unknowns:
+        return
+
+    lines = []
+    for idx, (_, m) in enumerate(unknowns[:15]):
+        lines.append(
+            f"{idx}. name={m.get('name')} path={m.get('path')} "
+            f"runtime={m.get('runtime')} format={m.get('format')}"
+        )
+
+    content = npu_quick_inference(
+        foundry_local,
+        system_prompt=(
+            "For each AI model file, guess which application most likely uses it "
+            "based on its name, path, and format. Reply with one line per model: "
+            "INDEX: APP_NAME\n"
+            "Choose from: Visual Studio, VS Code, Microsoft Office, Copilot, "
+            "ComfyUI, InvokeAI, Hugging Face, Windows AI, Stable Diffusion, "
+            "Custom project, Research/experimentation, Unknown"
+        ),
+        user_prompt="\n".join(lines),
+        max_tokens=150,
+    )
+    if not content:
+        return
+
+    for line in content.splitlines():
+        match = re.match(r"(\d+)\s*[:.]\s*(.+)", line.strip())
+        if not match:
+            continue
+        idx = int(match.group(1))
+        app_name = match.group(2).strip().rstrip(".")
+        if 0 <= idx < len(unknowns) and app_name.lower() != "unknown":
+            original_idx = unknowns[idx][0]
+            models[original_idx]["used_by_app"] = f"{app_name} (NPU-inferred)"
+
+
 def _build_cache(snapshots: list[dict[str, Any]], history: list[dict[str, Any]]) -> dict[str, Any]:
     """Build the full cache dict from pre-computed pieces."""
     summary = summarize_snapshots(snapshots)
     latest = snapshots[0] if snapshots else {}
+
+    # NPU-enrich "Local files only" model consumer labels
+    foundry_local = latest.get("foundry_local") if isinstance(latest, dict) else {}
+    if isinstance(foundry_local, dict) and foundry_local.get("service_endpoint"):
+        _npu_enrich_consumer_apps(summary.get("top_models", []), foundry_local)
+
     return {
         "snapshots": snapshots,
         "summary": summary,
         "history": history,
         "latest": latest,
-        "foundry_local": latest.get("foundry_local") if isinstance(latest, dict) else {},
+        "foundry_local": foundry_local if isinstance(foundry_local, dict) else {},
         "acceleration": latest.get("acceleration") if isinstance(latest, dict) else {},
     }
 
@@ -491,6 +543,77 @@ def choose_npu_mcp_model(foundry_local: dict[str, Any] | None) -> tuple[str | No
         return endpoint, preferred, f"NPU-assisted review is active via {display_model_name(preferred)}."
 
     return endpoint, None, "No NPU-tagged local Foundry model is currently available for MCP scanning."
+
+
+# ---------------------------------------------------------------------------
+# Generic NPU inference helper
+# ---------------------------------------------------------------------------
+_NPU_MODEL_CACHE: dict[str, Any] = {}
+_NPU_MODEL_CACHE_EXPIRES = 0.0
+_NPU_MODEL_CACHE_TTL = 60.0
+
+
+def resolve_npu_model(foundry_local: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    """Return (endpoint, npu_model_id) with 60 s TTL cache."""
+    global _NPU_MODEL_CACHE, _NPU_MODEL_CACHE_EXPIRES
+
+    endpoint = str((foundry_local or {}).get("service_endpoint") or "").strip()
+    if not endpoint:
+        return None, None
+
+    now = perf_counter()
+    if (
+        _NPU_MODEL_CACHE.get("endpoint") == endpoint
+        and now < _NPU_MODEL_CACHE_EXPIRES
+    ):
+        return _NPU_MODEL_CACHE.get("endpoint"), _NPU_MODEL_CACHE.get("model")
+
+    try:
+        payload = fetch_json(f"{endpoint.rstrip('/')}/v1/models", timeout=5)
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return endpoint, None
+
+    models = [str(item.get("id")) for item in payload.get("data", []) if item.get("id")]
+    preferred = next((m for m in models if "npu" in m.lower()), None)
+    _NPU_MODEL_CACHE = {"endpoint": endpoint, "model": preferred}
+    _NPU_MODEL_CACHE_EXPIRES = now + _NPU_MODEL_CACHE_TTL
+    return endpoint, preferred
+
+
+def npu_quick_inference(
+    foundry_local: dict[str, Any] | None,
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 120,
+    timeout: float = 30,
+) -> str | None:
+    """One-shot NPU inference via Foundry Local.  Returns None when unavailable."""
+    endpoint, model_id = resolve_npu_model(foundry_local)
+    if not endpoint or not model_id:
+        return None
+
+    payload = {
+        "model": model_id,
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "stream": False,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    try:
+        result = fetch_json(
+            f"{endpoint.rstrip('/')}/v1/chat/completions", payload, timeout=timeout,
+        )
+        return (
+            result.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+            .strip()
+        ) or None
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return None
 
 
 def choose_benchmark_models(

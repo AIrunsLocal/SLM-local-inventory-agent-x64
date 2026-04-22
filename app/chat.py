@@ -278,8 +278,82 @@ def direct_inventory_answer(question: str, latest: dict[str, Any], summary: dict
     return None
 
 
-def relevant_models(question: str, summary: dict[str, Any], limit: int = 18) -> list[dict[str, Any]]:
+def _npu_rank_models(
+    question: str,
+    models: list[dict[str, Any]],
+    endpoint: str,
+    model_id: str,
+    limit: int = 10,
+) -> list[dict[str, Any]] | None:
+    """Ask the NPU model to pick the most relevant models for a question."""
+    if not models or not endpoint or not model_id or len(models) <= limit:
+        return None
+
+    lines = []
+    for i, m in enumerate(models[:30]):
+        lines.append(
+            f"{i}. {m.get('name')} [{m.get('runtime')}, {m.get('format')}, "
+            f"{m.get('location', '')}]"
+        )
+
+    payload = {
+        "model": model_id,
+        "temperature": 0.0,
+        "max_tokens": 60,
+        "stream": False,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Pick the model indices most relevant to the question. "
+                    "Reply with ONLY comma-separated numbers, most relevant first. Max 10."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Q: {question}\n\n" + "\n".join(lines),
+            },
+        ],
+    }
+
+    try:
+        result = fetch_json(f"{endpoint.rstrip('/')}/v1/chat/completions", payload)
+        content = (
+            result.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+            .strip()
+        )
+        indices: list[int] = []
+        for token in re.findall(r"\d+", content):
+            idx = int(token)
+            if 0 <= idx < len(models) and idx not in indices:
+                indices.append(idx)
+            if len(indices) >= limit:
+                break
+        if indices:
+            return [models[i] for i in indices]
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, IndexError, TypeError):
+        pass
+    return None
+
+
+def relevant_models(
+    question: str,
+    summary: dict[str, Any],
+    limit: int = 18,
+    npu_endpoint: str | None = None,
+    npu_model: str | None = None,
+) -> list[dict[str, Any]]:
     models = list(summary.get("top_models", []))
+
+    # Try NPU semantic ranking when available
+    if npu_endpoint and npu_model:
+        ranked = _npu_rank_models(question, models, npu_endpoint, npu_model, limit)
+        if ranked:
+            return ranked
+
+    # Fall back to keyword matching
     tokens = [
         token
         for token in re.findall(r"[A-Za-z0-9_.-]+", question.lower())
@@ -311,6 +385,8 @@ def build_inventory_context(
     latest: dict[str, Any],
     summary: dict[str, Any],
     history: list[dict[str, Any]],
+    npu_endpoint: str | None = None,
+    npu_model: str | None = None,
 ) -> str:
     lowered_question = question.lower()
     include_paths = any(token in lowered_question for token in ("where", "path", "location", "folder", "stored"))
@@ -362,7 +438,7 @@ def build_inventory_context(
         lines.extend([f"  - {item.get('root')} ({item.get('location')})" for item in scan_sources[:6]])
 
     lines.append("- relevant collected models:")
-    for model in relevant_models(question, summary, limit=10):
+    for model in relevant_models(question, summary, limit=10, npu_endpoint=npu_endpoint, npu_model=npu_model):
         line = (
             "  - "
             + f"{model.get('name')} | runtime={model.get('runtime')} | format={model.get('format')} "
@@ -421,7 +497,10 @@ def answer_inventory_question(
             "mode": "fallback",
         }
 
-    context = build_inventory_context(question, latest, summary, history)
+    context = build_inventory_context(
+        question, latest, summary, history,
+        npu_endpoint=endpoint, npu_model=model,
+    )
     payload = {
         "model": model,
         "temperature": 0.2,
