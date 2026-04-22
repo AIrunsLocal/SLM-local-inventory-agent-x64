@@ -395,7 +395,6 @@ def build_inventory_context(
 ) -> str:
     lowered_question = question.lower()
     include_paths = any(token in lowered_question for token in ("where", "path", "location", "folder", "stored"))
-    include_history = any(token in lowered_question for token in ("history", "seen", "first", "last", "when"))
 
     lines = [
         "Inventory summary:",
@@ -453,9 +452,9 @@ def build_inventory_context(
             line += f" | path={model.get('path')}"
         lines.append(line)
 
-    if include_history and history:
-        lines.append("- historical observations:")
-        for item in history[:6]:
+    if history:
+        lines.append("- model observation history:")
+        for item in history[:12]:
             lines.append(
                 "  - "
                 + f"{item.get('model_name')} seen {item.get('observations')} times; "
@@ -515,15 +514,17 @@ def answer_inventory_question(
         {
             "role": "system",
             "content": (
-                "You are the AI assistant for Model Inventory Agent, a local dashboard that discovers "
-                "and inventories AI/ML models on a Windows Copilot+ PC. The dashboard tracks models from "
-                "Foundry Local, Ollama, LM Studio, Hugging Face cache, Windows AI Runtime, and loose "
-                "model files on the C: drive. It monitors NPU (Neural Processing Unit) activity including "
-                "which apps use the NPU and for how long, scans local MCP server configurations for "
-                "security findings, and shows device info including Foundry Local status. "
-                "All inference runs locally via Foundry Local's NPU-accelerated models. "
-                "Answer only using the provided inventory context. "
-                "If the answer is not supported by the context, say so plainly. Be concise and practical."
+                "You are the AI assistant for Model Inventory Agent, a local dashboard running on a "
+                "Windows Copilot+ PC. You have FULL access to the inventory data provided in the context — "
+                "this includes every discovered model, its size, runtime, format, location, and observation "
+                "history (first seen, last seen, how many times observed across scans). "
+                "RULES: "
+                "1. Always answer based on the provided inventory data. Analyze it, do math, compare, rank. "
+                "2. Never ask the user to collect more data or suggest improvements to the inventory process. "
+                "3. If asked about unused models, look at observation history, model age, and size to make recommendations. "
+                "4. If asked what to delete, give concrete model names and how much space would be freed. "
+                "5. Be specific — use real model names, sizes, and paths from the context. "
+                "6. Be concise. Give direct answers, not process advice."
             ),
         },
         {
