@@ -683,22 +683,18 @@
                     {% for provider in latest.acceleration.onnx_providers %}
                         <span class="pill">{{ provider }}</span>
                     {% endfor %}
-                {% endif %}
-            </div>
-            <div class="card">
-                <h2>Foundry Local</h2>
-                {% if latest and latest.foundry_local and latest.foundry_local.installed %}
-                    <div class="stack-list">
-                        <div class="kv">
+                    {% if latest.foundry_local and latest.foundry_local.installed %}
+                        <div style="margin-top:10px;">
+                            <strong>Foundry Local</strong>
                             <span class="pill">INSTALLED</span>
-                            <div class="muted">Service endpoint</div>
-                            <div class="path">{{ latest.foundry_local.service_endpoint or "not running" }}</div>
                         </div>
-                    </div>
-                {% else %}
-                    <div class="muted">Foundry Local not detected.</div>
+                        <div class="muted path">{{ latest.foundry_local.service_endpoint or "not running" }}</div>
+                    {% else %}
+                        <div style="margin-top:10px;" class="muted">Foundry Local not detected.</div>
+                    {% endif %}
                 {% endif %}
             </div>
+            <div class="card"></div>
             <div class="card">
                 <h2>MCP Scan</h2>
                 {% if summary.mcp_security and summary.mcp_security.available %}
