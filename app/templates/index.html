@@ -453,6 +453,12 @@
             border-color: rgba(126, 231, 135, 0.25);
             background: rgba(46, 160, 67, 0.12);
         }
+        .risk-pill-critical { background: #f85149; color: #fff; }
+        .risk-badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
+        .risk-badge-critical { background: #f85149; color: #fff; }
+        .risk-badge-high { background: #d29922; color: #fff; }
+        .risk-badge-medium { background: #e3b341; color: #1c1c1c; }
+        .risk-badge-low { background: #388bfd; color: #fff; }
         .monitor-dock {
             position: fixed;
             left: 18px;
@@ -695,6 +701,23 @@
                             <div class="muted">Not detected.</div>
                         </div>
                     {% endif %}
+                    {% if latest.windows_ai_runtime and latest.windows_ai_runtime.installed %}
+                        <div style="margin-top:20px;">
+                            <h2 style="margin:0 0 4px 0;">Windows AI</h2>
+                            {% if latest.windows_ai_runtime.process_running %}
+                                <span class="pill">RUNNING</span>
+                            {% else %}
+                                <span class="pill">INSTALLED</span>
+                            {% endif %}
+                            {% if latest.windows_ai_runtime.phi_silica_detected %}
+                                <span class="pill">Phi Silica</span>
+                            {% endif %}
+                        </div>
+                        {% if latest.windows_ai_runtime.models %}
+                            <div class="muted">{{ latest.windows_ai_runtime.models | length }} model{{ 's' if latest.windows_ai_runtime.models | length != 1 else '' }}: {{ latest.windows_ai_runtime.models | join(', ') }}</div>
+                        {% endif %}
+                        <div class="muted path">{{ latest.windows_ai_runtime.service_endpoint or "endpoint not active" }}</div>
+                    {% endif %}
                 {% endif %}
             </div>
             <div class="card summary-clickable" onclick="showNpuDetails()" id="npu-activity-card">
@@ -724,10 +747,12 @@
                             <div class="mini-label">Click to view scan details</div>
                         </div>
                         <div class="kv clickable" onclick="showMcpDetails()">
+                            <span class="pill risk-pill-critical">CRITICAL {{ summary.mcp_security.risk_counts.CRITICAL if summary.mcp_security.risk_counts else 0 }}</span>
                             <span class="pill risk-pill-high">HIGH {{ summary.mcp_security.risk_counts.HIGH if summary.mcp_security.risk_counts else 0 }}</span>
                             <span class="pill risk-pill-medium">MEDIUM {{ summary.mcp_security.risk_counts.MEDIUM if summary.mcp_security.risk_counts else 0 }}</span>
                             <span class="pill risk-pill-low">LOW {{ summary.mcp_security.risk_counts.LOW if summary.mcp_security.risk_counts else 0 }}</span>
                             <div class="mini-label">Click to jump to the detailed findings and config list</div>
+                            <div class="muted" style="font-size:0.7rem; margin-top:4px;">Powered by MCP Shield</div>
                         </div>
                     </div>
                 {% else %}
@@ -812,7 +837,7 @@
 
         <div class="card section" id="mcp-detail-anchor">
             <button class="card-header-button" id="mcp-details-toggle" type="button" aria-expanded="false" onclick="toggleSection('mcp-details-body', this)">
-                <h2>MCP security findings</h2>
+                <h2>MCP Shield Findings</h2>
                 <span class="chevron">▾</span>
             </button>
             <div id="mcp-details-body" class="collapsible-body collapsed">
@@ -821,6 +846,7 @@
                         <thead>
                             <tr>
                                 <th>Server</th>
+                                <th>Category</th>
                                 <th>Tool</th>
                                 <th>Risk</th>
                                 <th>Issue</th>
@@ -831,8 +857,9 @@
                             {% for finding in summary.mcp_security.findings %}
                             <tr>
                                 <td>{{ finding.server }}</td>
+                                <td>{{ finding.threat_category if finding.threat_category else "—" }}</td>
                                 <td>{{ finding.tool }}</td>
-                                <td>{{ finding.risk }}</td>
+                                <td><span class="risk-badge risk-badge-{{ finding.risk|lower }}">{{ finding.risk }}</span></td>
                                 <td>{{ finding.issue }}</td>
                                 <td class="path">{{ finding.config_path }}</td>
                             </tr>
