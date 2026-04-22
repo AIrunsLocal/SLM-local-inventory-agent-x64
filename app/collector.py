@@ -2153,7 +2153,7 @@ def scan_mcp_security(
         "findings": [],
         "candidate_paths":[str(path) for path in configs],
         "config_results": [],
-        "last_scan": utc_now(),
+        "last_scan": datetime.now().strftime("%b %d, %I:%M %p"),
         "status_message": "",
         "npu_assisted": False,
         "analysis_backend": str((acceleration or {}).get("preferred_backend", "cpu")).upper(),
