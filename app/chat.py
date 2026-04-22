@@ -42,7 +42,7 @@ def fetch_json(url: str, payload: dict[str, Any] | None = None) -> dict[str, Any
         headers["Content-Type"] = "application/json"
 
     request = Request(url, data=data, headers=headers, method="POST" if data else "GET")
-    with urlopen(request, timeout=45) as response:
+    with urlopen(request, timeout=90) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -563,7 +563,9 @@ def answer_inventory_question(
             .get("content", "")
             .strip()
         )
-    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError):
+    except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        import logging
+        logging.getLogger(__name__).warning("Chat LLM call failed: %s", exc)
         answer = fallback_answer(question, latest, summary)
         return {
             "answer": answer,
