@@ -725,18 +725,6 @@
                     </div>
                     <div class="stack-list">
                         <div class="kv clickable" onclick="showMcpDetails()">
-                            <div class="muted">{{ summary.mcp_security.status_message }}</div>
-                            <div class="mini-label">Click for more details</div>
-                        </div>
-                        <div class="kv clickable" onclick="showMcpDetails()">
-                            <span class="pill">{{ summary.mcp_security.analysis_backend or "CPU" }} review</span>
-                            {% if summary.mcp_security.analysis_model %}
-                                <span class="pill">{{ summary.mcp_security.analysis_model }}</span>
-                            {% endif %}
-                            <div class="muted">{{ summary.mcp_security.analysis_note }}</div>
-                            <div class="mini-label">Click to inspect backend and config-by-config results</div>
-                        </div>
-                        <div class="kv clickable" onclick="showMcpDetails()">
                             <div><strong>{{ summary.mcp_security.configs_scanned }}</strong> configs scanned</div>
                             <div><strong>{{ summary.mcp_security.servers_found }}</strong> MCP servers found</div>
                             <div class="mini-label">Click to view scan details</div>
