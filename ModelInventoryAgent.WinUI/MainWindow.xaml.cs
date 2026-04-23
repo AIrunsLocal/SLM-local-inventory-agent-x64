@@ -6,7 +6,7 @@ namespace ModelInventoryAgent.WinUI;
 public sealed partial class MainWindow : Window
 {
     private readonly BackendLauncher _backendLauncher = new();
-    private readonly Uri _dashboardUri = new("http://127.0.0.1:8000/");
+    private readonly Uri _dashboardUri = new("http://127.0.0.1:8081/");
 
     public MainWindow()
     {

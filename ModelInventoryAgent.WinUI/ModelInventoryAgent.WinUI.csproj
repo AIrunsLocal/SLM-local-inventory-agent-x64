@@ -16,12 +16,12 @@
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <SelfContained>true</SelfContained>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsPackageType>MSIX</WindowsPackageType>
     <AppxPackageDir>..\dist\msix\</AppxPackageDir>
     <AppxBundle>Never</AppxBundle>
     <GenerateAppInstallerFile>false</GenerateAppInstallerFile>
-    <GenerateAppxPackageOnBuild>false</GenerateAppxPackageOnBuild>
-    <PackageCertificateThumbprint></PackageCertificateThumbprint>
+    <GenerateAppxPackageOnBuild>true</GenerateAppxPackageOnBuild>
+    <PackageCertificateThumbprint>A6DEDD8FA3BC8998FA1424625A7A834F311CDF54</PackageCertificateThumbprint>
     <AppxPackageSigningEnabled>true</AppxPackageSigningEnabled>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

@@ -5,8 +5,8 @@ namespace ModelInventoryAgent.WinUI;
 
 internal sealed class BackendLauncher : IDisposable
 {
-    private const string DashboardUrl = "http://127.0.0.1:8000/";
-    private const string SummaryUrl = "http://127.0.0.1:8000/api/summary";
+    private const string DashboardUrl = "http://127.0.0.1:8081/";
+    private const string SummaryUrl = "http://127.0.0.1:8081/api/summary";
 
     private readonly HttpClient _httpClient = new()
     {
@@ -194,7 +194,7 @@ internal sealed class BackendLauncher : IDisposable
         var startInfo = new ProcessStartInfo
         {
             FileName = pythonPath,
-            Arguments = "-m uvicorn app.main:app --host 127.0.0.1 --port 8000",
+            Arguments = "-m uvicorn app.main:app --host 127.0.0.1 --port 8081",
             WorkingDirectory = backendRoot,
             UseShellExecute = false,
             CreateNoWindow = true,
