@@ -78,13 +78,20 @@ internal sealed class BackendLauncher : IDisposable
 
     private static string? FindPythonExecutable()
     {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // Use the raw environment variable to bypass MSIX folder virtualization
+        // which redirects GetFolderPath(LocalApplicationData) to the package's
+        // private directory where Python is not installed.
+        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
         var candidates = new[]
         {
+            Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python312", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python311", "python.exe"),
-            "python.exe",
-            "py.exe",
+            @"C:\Python313\python.exe",
+            @"C:\Python312\python.exe",
+            @"C:\Python311\python.exe",
         };
 
         foreach (var candidate in candidates)
@@ -93,37 +100,25 @@ internal sealed class BackendLauncher : IDisposable
             {
                 return candidate;
             }
+        }
 
-            if (!candidate.Contains(Path.DirectorySeparatorChar))
+        // Search PATH directly — more reliable than where.exe inside an MSIX container.
+        var pathDirs = Environment.GetEnvironmentVariable("PATH")?.Split(Path.PathSeparator) ?? [];
+        foreach (var exe in new[] { "python.exe", "py.exe" })
+        {
+            foreach (var dir in pathDirs)
             {
                 try
                 {
-                    var process = Process.Start(
-                        new ProcessStartInfo
-                        {
-                            FileName = "where.exe",
-                            Arguments = candidate,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                        }
-                    );
-                    if (process is null)
+                    var fullPath = Path.Combine(dir, exe);
+                    if (File.Exists(fullPath))
                     {
-                        continue;
-                    }
-
-                    var firstResult = process.StandardOutput.ReadLine();
-                    process.WaitForExit(3000);
-                    if (!string.IsNullOrWhiteSpace(firstResult) && File.Exists(firstResult))
-                    {
-                        return firstResult;
+                        return fullPath;
                     }
                 }
                 catch
                 {
-                    // Try the next candidate.
+                    // Skip invalid PATH entries.
                 }
             }
         }
@@ -252,7 +247,14 @@ internal sealed class BackendLauncher : IDisposable
     {
         try
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "backend-launcher.log");
+            // Write to LocalApplicationData (writable even in MSIX context)
+            // instead of AppContext.BaseDirectory which is read-only under
+            // Program Files\WindowsApps.
+            var logDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ModelInventoryAgent");
+            Directory.CreateDirectory(logDir);
+            var path = Path.Combine(logDir, "backend-launcher.log");
             File.AppendAllText(path, $"[{DateTime.Now:O}] {message}{Environment.NewLine}");
         }
         catch
