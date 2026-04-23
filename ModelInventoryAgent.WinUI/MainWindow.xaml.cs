@@ -11,7 +11,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = "AI Runs Local";
+        Title = "Local Model Inventory Agent";
         Closed += MainWindow_Closed;
         _ = EnsureDashboardReadyAsync();
     }

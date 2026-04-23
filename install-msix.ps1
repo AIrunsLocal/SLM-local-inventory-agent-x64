@@ -134,4 +134,4 @@ Write-Host "Installed package:"
 $installedPackage | Select-Object Name, PackageFamilyName, InstallLocation | Format-List
 
 Write-Host ""
-Write-Host "You can now launch AI Runs Local from the Start menu."
+Write-Host "You can now launch Local Model Inventory Agent from the Start menu."

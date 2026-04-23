@@ -28,7 +28,7 @@ from .collector import (
 )
 from .store import initialize_store, persist_snapshot
 
-app = FastAPI(title="AI Runs Local: Model Inventory Agent")
+app = FastAPI(title="Local Model Inventory Agent")
 templates = Jinja2Templates(directory=str(Path(ROOT_DIR) / "app" / "templates"))
 
 

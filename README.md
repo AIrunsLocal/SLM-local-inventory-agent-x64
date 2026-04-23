@@ -1,4 +1,4 @@
-# AI Runs Local: Model Inventory Agent
+# AI Runs Local: Local Model Inventory Agent
 
 This is a local-first dashboard for a Copilot+ PC. It inventories AI models discovered on the machine, aggregates snapshots from your other devices, highlights acceleration support including NPU-capable ONNX Runtime providers when available, and surfaces MCP security scan results.
 

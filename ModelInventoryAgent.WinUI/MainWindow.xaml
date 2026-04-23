@@ -6,7 +6,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
     <StackPanel Padding="20" Spacing="12">
-        <TextBlock Text="AI Runs Local" FontSize="28" FontWeight="Bold" />
+        <TextBlock Text="Local Model Inventory Agent" FontSize="28" FontWeight="Bold" />
         <TextBlock
             x:Name="StatusText"
             Text="Starting the local dashboard..."

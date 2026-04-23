@@ -8,7 +8,7 @@
   <Identity Name="RohenrMicrosoft.AIRunsLocal" Publisher="CN=AI Runs Local Dev" Version="1.0.0.0" />
 
   <Properties>
-    <DisplayName>AI Runs Local</DisplayName>
+    <DisplayName>Local Model Inventory Agent</DisplayName>
     <PublisherDisplayName>Rohenr Microsoft</PublisherDisplayName>
     <Description>Local AI model inventory, MCP scan, and benchmark dashboard for Copilot+ PCs.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
@@ -25,7 +25,7 @@
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="AI Runs Local"
+        DisplayName="Local Model Inventory Agent"
         Description="Local AI model inventory and benchmarking"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
