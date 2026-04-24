@@ -18,20 +18,37 @@ public sealed partial class MainWindow : Window
 
     private async Task EnsureDashboardReadyAsync()
     {
-        StatusText.Text = "Checking the local backend and model inventory service...";
-        var result = await _backendLauncher.EnsureBackendRunningAsync();
-        StatusText.Text = result.Message;
-        DashboardUrlText.Text = _dashboardUri.ToString();
+        StatusIndicator.Text = "⏳  Checking backend…";
+        RefreshButton.IsEnabled = false;
+        OpenDashboardButton.IsEnabled = false;
 
-        if (!result.IsSuccess)
+        var progress = new Progress<string>(step =>
         {
-            DashboardUrlText.Text = "Backend unavailable";
+            StatusText.Text = step;
+        });
+
+        var result = await _backendLauncher.EnsureBackendRunningAsync(progress);
+
+        RefreshButton.IsEnabled = true;
+
+        if (result.IsSuccess)
+        {
+            StatusIndicator.Text = "✅  Backend ready";
+            StatusText.Text = result.Message;
+            DashboardUrlText.Text = _dashboardUri.ToString();
+            OpenDashboardButton.IsEnabled = true;
+        }
+        else
+        {
+            StatusIndicator.Text = "❌  Backend unavailable";
+            StatusText.Text = result.Message;
+            DashboardUrlText.Text = "";
+            OpenDashboardButton.IsEnabled = false;
         }
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        StatusText.Text = "Refreshing dashboard...";
         await EnsureDashboardReadyAsync();
     }
 

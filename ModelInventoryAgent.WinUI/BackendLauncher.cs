@@ -5,7 +5,6 @@ namespace ModelInventoryAgent.WinUI;
 
 internal sealed class BackendLauncher : IDisposable
 {
-    private const string DashboardUrl = "http://127.0.0.1:8081/";
     private const string SummaryUrl = "http://127.0.0.1:8081/api/summary";
 
     private readonly HttpClient _httpClient = new()
@@ -13,18 +12,43 @@ internal sealed class BackendLauncher : IDisposable
         Timeout = TimeSpan.FromSeconds(2),
     };
 
+    private readonly SemaphoreSlim _launchGuard = new(1, 1);
     private Process? _backendProcess;
 
-    public async Task<BackendLaunchResult> EnsureBackendRunningAsync(CancellationToken cancellationToken = default)
+    public async Task<BackendLaunchResult> EnsureBackendRunningAsync(
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_launchGuard.Wait(0))
+        {
+            return new BackendLaunchResult(false, "A launch check is already in progress.");
+        }
+
+        try
+        {
+            return await EnsureBackendRunningCoreAsync(progress, cancellationToken);
+        }
+        finally
+        {
+            _launchGuard.Release();
+        }
+    }
+
+    private async Task<BackendLaunchResult> EnsureBackendRunningCoreAsync(
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
     {
         WriteLog("EnsureBackendRunningAsync invoked.");
+        progress?.Report("Checking if the backend is already running…");
+
         if (await IsBackendReachableAsync(cancellationToken))
         {
             WriteLog("Backend already reachable.");
             return new BackendLaunchResult(true, "Local dashboard is ready.");
         }
 
-        var pythonPath = FindPythonExecutable();
+        progress?.Report("Locating Python…");
+        var pythonPath = await FindBestPythonAsync(cancellationToken);
         WriteLog($"Python path resolved to: {pythonPath ?? "<none>"}");
         if (string.IsNullOrWhiteSpace(pythonPath))
         {
@@ -33,19 +57,23 @@ internal sealed class BackendLauncher : IDisposable
 
         var backendRoot = ResolveBackendRoot();
         WriteLog($"Backend root resolved to: {backendRoot}");
-        var dependencyResult = await EnsureDependenciesInstalledAsync(pythonPath, backendRoot, cancellationToken);
+
+        progress?.Report("Checking Python dependencies…");
+        var dependencyResult = await EnsureDependenciesInstalledAsync(pythonPath, backendRoot, progress, cancellationToken);
         if (!dependencyResult.IsSuccess)
         {
             WriteLog($"Dependency check failed: {dependencyResult.Message}");
             return dependencyResult;
         }
 
+        progress?.Report("Starting the backend service…");
         if (_backendProcess is null || _backendProcess.HasExited)
         {
             _backendProcess = StartBackendProcess(pythonPath, backendRoot);
             WriteLog($"Started backend process with PID {_backendProcess.Id}.");
         }
 
+        progress?.Report("Waiting for the backend to become reachable…");
         var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
         while (DateTimeOffset.UtcNow < deadline)
         {
@@ -63,7 +91,7 @@ internal sealed class BackendLauncher : IDisposable
         return new BackendLaunchResult(false, "The local service did not start within 30 seconds.");
     }
 
-    private async Task<bool> IsBackendReachableAsync(CancellationToken cancellationToken)
+    public async Task<bool> IsBackendReachableAsync(CancellationToken cancellationToken = default)
     {
         try
         {
@@ -76,7 +104,37 @@ internal sealed class BackendLauncher : IDisposable
         }
     }
 
-    private static string? FindPythonExecutable()
+    private async Task<string?> FindBestPythonAsync(CancellationToken cancellationToken)
+    {
+        var candidates = FindAllPythonCandidates();
+        WriteLog($"Python candidates found: {candidates.Count}");
+        foreach (var c in candidates)
+        {
+            WriteLog($"  candidate: {c}");
+        }
+
+        // Prefer the first candidate that already has the required packages.
+        foreach (var candidate in candidates)
+        {
+            var exitCode = await RunProcessAsync(
+                candidate,
+                "-c \"import fastapi, uvicorn, jinja2, psutil\"",
+                Environment.CurrentDirectory,
+                cancellationToken);
+
+            if (exitCode == 0)
+            {
+                WriteLog($"Candidate with deps ready: {candidate}");
+                return candidate;
+            }
+        }
+
+        // No candidate has deps; return the first available Python and let
+        // EnsureDependenciesInstalledAsync handle pip install.
+        return candidates.Count > 0 ? candidates[0] : null;
+    }
+
+    private static List<string> FindAllPythonCandidates()
     {
         // Use the raw environment variable to bypass MSIX folder virtualization
         // which redirects GetFolderPath(LocalApplicationData) to the package's
@@ -84,21 +142,24 @@ internal sealed class BackendLauncher : IDisposable
         var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")
             ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
-        var candidates = new[]
+        var wellKnownPaths = new[]
         {
-            Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python312", "python.exe"),
+            Path.Combine(localAppData, "Programs", "Python", "Python313", "python.exe"),
             Path.Combine(localAppData, "Programs", "Python", "Python311", "python.exe"),
-            @"C:\Python313\python.exe",
             @"C:\Python312\python.exe",
+            @"C:\Python313\python.exe",
             @"C:\Python311\python.exe",
         };
 
-        foreach (var candidate in candidates)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = new List<string>();
+
+        foreach (var candidate in wellKnownPaths)
         {
-            if (File.Exists(candidate))
+            if (File.Exists(candidate) && seen.Add(Path.GetFullPath(candidate)))
             {
-                return candidate;
+                results.Add(candidate);
             }
         }
 
@@ -111,9 +172,9 @@ internal sealed class BackendLauncher : IDisposable
                 try
                 {
                     var fullPath = Path.Combine(dir, exe);
-                    if (File.Exists(fullPath))
+                    if (File.Exists(fullPath) && seen.Add(Path.GetFullPath(fullPath)))
                     {
-                        return fullPath;
+                        results.Add(fullPath);
                     }
                 }
                 catch
@@ -123,7 +184,7 @@ internal sealed class BackendLauncher : IDisposable
             }
         }
 
-        return null;
+        return results;
     }
 
     private static string ResolveBackendRoot()
@@ -152,6 +213,7 @@ internal sealed class BackendLauncher : IDisposable
     private async Task<BackendLaunchResult> EnsureDependenciesInstalledAsync(
         string pythonPath,
         string backendRoot,
+        IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
         var importCheck = await RunProcessAsync(
@@ -167,11 +229,14 @@ internal sealed class BackendLauncher : IDisposable
         }
 
         var requirementsPath = Path.Combine(backendRoot, "requirements.txt");
+        WriteLog($"Looking for requirements at: {requirementsPath} (exists: {File.Exists(requirementsPath)})");
         if (!File.Exists(requirementsPath))
         {
             return new BackendLaunchResult(false, "requirements.txt was not found next to the packaged backend.");
         }
 
+        progress?.Report("Installing Python packages (this may take a minute on first launch)…");
+        WriteLog("Starting pip install…");
         var installExitCode = await RunProcessAsync(
             pythonPath,
             $"-m pip install -r \"{requirementsPath}\"",
@@ -186,6 +251,13 @@ internal sealed class BackendLauncher : IDisposable
 
     private Process StartBackendProcess(string pythonPath, string backendRoot)
     {
+        // When the package directory is read-only (e.g. inside Program Files\WindowsApps),
+        // redirect the Python data directory to a writable location.
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ModelInventoryAgent", "data");
+        Directory.CreateDirectory(dataDir);
+
         var startInfo = new ProcessStartInfo
         {
             FileName = pythonPath,
@@ -196,6 +268,8 @@ internal sealed class BackendLauncher : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        startInfo.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        startInfo.Environment["MODEL_INVENTORY_DATA_DIR"] = dataDir;
 
         return Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start the local backend process.");
@@ -222,13 +296,18 @@ internal sealed class BackendLauncher : IDisposable
         };
 
         process.Start();
+        // Drain stdout/stderr to prevent deadlocks when the output buffer fills.
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
+        await Task.WhenAll(stdoutTask, stderrTask);
         return process.ExitCode;
     }
 
     public void Dispose()
     {
         _httpClient.Dispose();
+        _launchGuard.Dispose();
         if (_backendProcess is { HasExited: false })
         {
             try

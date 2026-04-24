@@ -22,7 +22,8 @@ import psutil
 from .store import persist_snapshot
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT_DIR / "data"
+_DATA_OVERRIDE = os.environ.get("MODEL_INVENTORY_DATA_DIR")
+DATA_DIR = Path(_DATA_OVERRIDE) if _DATA_OVERRIDE else ROOT_DIR / "data"
 SNAPSHOT_DIR = DATA_DIR / "devices"
 DB_PATH = DATA_DIR / "metrics.db"
 MCP_CACHE_PATH = DATA_DIR / "mcp_security_cache.json"

@@ -8,16 +8,22 @@
     <StackPanel Padding="20" Spacing="12">
         <TextBlock Text="Local Model Inventory Agent" FontSize="28" FontWeight="Bold" />
         <TextBlock
+            x:Name="StatusIndicator"
+            Text="⏳  Checking backend…"
+            FontSize="16"
+            FontWeight="SemiBold" />
+        <TextBlock
             x:Name="StatusText"
             Text="Starting the local dashboard..."
-            TextWrapping="Wrap" />
+            TextWrapping="Wrap"
+            Opacity="0.7" />
         <TextBlock
             x:Name="DashboardUrlText"
             Text="http://127.0.0.1:8081"
             TextWrapping="Wrap" />
         <StackPanel Orientation="Horizontal" Spacing="8">
-            <Button Content="Open dashboard" Click="OpenInBrowserButton_Click" />
-            <Button Content="Refresh backend status" Click="RefreshButton_Click" />
+            <Button x:Name="OpenDashboardButton" Content="Open dashboard" Click="OpenInBrowserButton_Click" IsEnabled="False" />
+            <Button x:Name="RefreshButton" Content="Refresh backend status" Click="RefreshButton_Click" />
         </StackPanel>
         <TextBlock TextWrapping="Wrap">
             This WinUI 3 launcher starts the local Python inventory service and opens the dashboard in your browser.
